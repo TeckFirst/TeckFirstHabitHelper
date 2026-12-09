@@ -1,4 +1,4 @@
-package com.example.teckfirsthabithelper
+package com.TeckFirst.TeckFirstHabitHelper
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -11,7 +11,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
-import com.example.teckfirsthabithelper.ui.theme.TeckFirstHebitHelperTheme
+import com.TeckFirst.TeckFirstHabitHelper.ui.theme.TeckFirstHebitHelperTheme
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -45,3 +45,11 @@ fun GreetingPreview() {
         Greeting("Android")
     }
 }
+
+data class HabitUiState(
+    val habitTitle: String = "Daily Walk",
+    val isCompletedToday: Boolean = false,
+    val isEditingTitle: Boolean = false,
+    val draftTitle: String = "Daily Walk",
+    val completionMessage: String = "Great job showing up today!"
+)

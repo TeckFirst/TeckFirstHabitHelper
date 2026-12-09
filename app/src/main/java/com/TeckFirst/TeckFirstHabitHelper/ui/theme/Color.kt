@@ -1,4 +1,4 @@
-package com.example.teckfirsthabithelper.ui.theme
+package com.TeckFirst.TeckFirstHabitHelper.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
