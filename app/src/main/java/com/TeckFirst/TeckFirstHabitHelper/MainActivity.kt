@@ -4,25 +4,53 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.tooling.preview.Preview
-import com.TeckFirst.TeckFirstHabitHelper.ui.theme.TeckFirstHebitHelperTheme
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            TeckFirstHebitHelperTheme {
-                Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-                    Greeting(
-                        name = "Android",
-                        modifier = Modifier.padding(innerPadding)
+            MaterialTheme {
+                Surface(modifier = Modifier.fillMaxSize()) {
+                    val habitViewModel: HabitViewModel = viewModel()
+                    val uiState by habitViewModel.uiState.collectAsStateWithLifecycle()
+
+                    HabitTrackerScreen(
+                        uiState = uiState,
+                        onToggleCompleted = habitViewModel::toggleCompletedToday,
+                        onStartEdit = habitViewModel::startEditingTitle,
+                        onDraftChange = habitViewModel::onDraftTitleChange,
+                        onSaveTitle = habitViewModel::saveHabitTitle,
+                        onCancelEdit = habitViewModel::cancelEditingTitle
                     )
                 }
             }
@@ -30,26 +58,121 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Greeting(name: String, modifier: Modifier = Modifier) {
-    Text(
-        text = "Hello $name!",
-        modifier = modifier
-    )
-}
+fun HabitTrackerScreen(
+    uiState: HabitUiState,
+    onToggleCompleted: () -> Unit,
+    onStartEdit: () -> Unit,
+    onDraftChange: (String) -> Unit,
+    onSaveTitle: () -> Unit,
+    onCancelEdit: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        topBar = {
+            TopAppBar(
+                title = { Text("TeckFirst Habit Helper") }
+            )
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                )
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    if (uiState.isEditingTitle) {
+                        OutlinedTextField(
+                            value = uiState.draftTitle,
+                            onValueChange = onDraftChange,
+                            label = { Text("Daily Habit") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.End,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            TextButton(onClick = onCancelEdit) {
+                                Text("Cancel")
+                            }
+                            Button(onClick = onSaveTitle) {
+                                Text("Save")
+                            }
+                        }
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(onClick = onToggleCompleted)
+                        ) {
+                            Checkbox(
+                                checked = uiState.isCompletedToday,
+                                onCheckedChange = { onToggleCompleted() }
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = uiState.habitTitle,
+                                    style = MaterialTheme.typography.titleLarge
+                                )
+                                Text(
+                                    text = if (uiState.isCompletedToday) {
+                                        "Completed today"
+                                    } else {
+                                        "Daily habit • Not done yet"
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            TextButton(onClick = onStartEdit) {
+                                Text("Edit")
+                            }
+                        }
+                    }
+                }
+            }
 
-@Preview(showBackground = true)
-@Composable
-fun GreetingPreview() {
-    TeckFirstHebitHelperTheme {
-        Greeting("Android")
+            OutlinedButton(
+                onClick = onToggleCompleted,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    if (uiState.isCompletedToday) {
+                        "Undo for Today"
+                    } else {
+                        "Mark Done for Today"
+                    }
+                )
+            }
+
+            if (uiState.isCompletedToday) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer
+                    )
+                ) {
+                    Text(
+                        text = uiState.completionMessage,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            }
+        }
     }
 }
-
-data class HabitUiState(
-    val habitTitle: String = "Daily Walk",
-    val isCompletedToday: Boolean = false,
-    val isEditingTitle: Boolean = false,
-    val draftTitle: String = "Daily Walk",
-    val completionMessage: String = "Great job showing up today!"
-)
