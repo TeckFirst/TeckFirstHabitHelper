@@ -1,4 +1,4 @@
-package com.example.teckfirsthabithelper
+package com.TeckFirst.TeckFirstHabitHelper
 
 import org.junit.Test
 
