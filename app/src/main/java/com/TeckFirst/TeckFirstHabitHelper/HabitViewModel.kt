@@ -13,7 +13,11 @@ class HabitViewModel : ViewModel() {
 
     fun toggleCompletedToday() {
         _uiState.update { current ->
-            current.copy(isCompletedToday = !current.isCompletedToday)
+            val nextCompleted = !current.isCompletedToday
+            current.copy(
+                isCompletedToday = nextCompleted,
+                completionMessage = if (nextCompleted) COMPLETION_MESSAGE else ""
+            )
         }
     }
 
@@ -51,5 +55,9 @@ class HabitViewModel : ViewModel() {
                 isEditingTitle = false
             )
         }
+    }
+
+    companion object {
+        const val COMPLETION_MESSAGE = "Great job showing up today!"
     }
 }
