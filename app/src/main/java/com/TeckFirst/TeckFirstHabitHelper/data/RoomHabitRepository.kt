@@ -9,11 +9,16 @@ class RoomHabitRepository(
     private val habitDao: HabitDao,
 ) : HabitRepository {
 
-    override fun observePrimaryHabit(): Flow<Habit?> =
-        habitDao.observePrimaryHabit().map { entity -> entity?.toDomain() }
+    override fun observeActiveHabits(): Flow<List<Habit>> =
+        habitDao.observeActiveHabits().map { entities ->
+            entities.map { it.toDomain() }
+        }
 
-    override suspend fun getPrimaryHabit(): Habit? =
-        habitDao.getPrimaryHabit()?.toDomain()
+    override suspend fun getActiveHabits(): List<Habit> =
+        habitDao.getActiveHabits().map { it.toDomain() }
+
+    override suspend fun getHabitById(id: String): Habit? =
+        habitDao.getById(id)?.toDomain()
 
     override suspend fun upsertHabit(habit: Habit) {
         habitDao.upsert(habit.toEntity())

@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.TeckFirst.TeckFirstHabitHelper.domain.Habit
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitRepository
 import com.TeckFirst.TeckFirstHabitHelper.domain.InMemoryHabitRepository
+import com.TeckFirst.TeckFirstHabitHelper.domain.sortedForDay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,118 +25,210 @@ class HabitViewModel(
 ) : ViewModel() {
 
     private val persistMutex = Mutex()
-    private var currentHabit: Habit? = null
+    private var activeHabitsById: Map<String, Habit> = emptyMap()
+    private var lastDeletedHabit: Habit? = null
 
     private val _uiState = MutableStateFlow(HabitUiState())
     val uiState: StateFlow<HabitUiState> = _uiState.asStateFlow()
 
     init {
         viewModelScope.launch {
-            if (repository.getPrimaryHabit() == null) {
-                val seededHabit = createDefaultHabit()
-                currentHabit = seededHabit
-                persistMutex.withLock {
-                    repository.upsertHabit(seededHabit)
-                }
-            }
-            repository.observePrimaryHabit().collect { habit ->
-                if (habit != null) {
-                    currentHabit = habit
-                    syncUiStateFromHabit(habit)
-                }
+            repository.observeActiveHabits().collect { habits ->
+                activeHabitsById = habits.associateBy { it.id }
+                syncUiStateFromHabits(habits)
             }
         }
     }
 
     fun refreshForCurrentDate() {
-        val habit = currentHabit ?: return
-        syncUiStateFromHabit(habit)
+        syncUiStateFromHabits(activeHabitsById.values.toList())
     }
 
-    fun toggleCompletedToday() {
+    fun openCreateHabitDialog() {
+        _uiState.update { current ->
+            current.copy(
+                editorDialog = HabitEditorDialogState(
+                    habitId = null,
+                    draftTitle = "",
+                    showValidationError = false,
+                ),
+            )
+        }
+    }
+
+    fun openEditHabitDialog(habitId: String) {
+        val habit = activeHabitsById[habitId] ?: return
+        _uiState.update { current ->
+            current.copy(
+                editorDialog = HabitEditorDialogState(
+                    habitId = habit.id,
+                    draftTitle = habit.title,
+                    showValidationError = false,
+                ),
+            )
+        }
+    }
+
+    fun onDialogTitleChange(newTitle: String) {
+        _uiState.update { current ->
+            val dialog = current.editorDialog ?: return@update current
+            current.copy(
+                editorDialog = dialog.copy(
+                    draftTitle = newTitle,
+                    showValidationError = false,
+                ),
+            )
+        }
+    }
+
+    fun dismissHabitDialog() {
+        _uiState.update { current ->
+            current.copy(editorDialog = null)
+        }
+    }
+
+    fun saveHabitFromDialog() {
+        val dialog = _uiState.value.editorDialog ?: return
+        val trimmed = dialog.draftTitle.trim()
+        if (trimmed.isEmpty()) {
+            _uiState.update { current ->
+                current.copy(
+                    editorDialog = dialog.copy(showValidationError = true),
+                )
+            }
+            return
+        }
+
+        if (dialog.habitId == null) {
+            createHabit(trimmed)
+        } else {
+            updateHabitTitle(dialog.habitId, trimmed)
+        }
+        dismissHabitDialog()
+    }
+
+    fun createHabit(title: String) {
+        val trimmed = title.trim()
+        if (trimmed.isEmpty()) return
+
+        val newHabit = Habit(
+            id = idGenerator(),
+            title = trimmed,
+            lastCompletedEpochDay = null,
+            completedCount = 0,
+            updatedAt = currentTimeMillisProvider(),
+            isDeleted = false,
+        )
+        activeHabitsById = activeHabitsById + (newHabit.id to newHabit)
+        syncUiStateFromHabits(activeHabitsById.values.toList())
+        persistHabit(newHabit)
+    }
+
+    fun updateHabitTitle(habitId: String, newTitle: String) {
+        val trimmed = newTitle.trim()
+        if (trimmed.isEmpty()) return
+        val existing = activeHabitsById[habitId] ?: return
+
+        val updatedHabit = existing.copy(
+            title = trimmed,
+            updatedAt = currentTimeMillisProvider(),
+        )
+        activeHabitsById = activeHabitsById + (updatedHabit.id to updatedHabit)
+        syncUiStateFromHabits(activeHabitsById.values.toList())
+        persistHabit(updatedHabit)
+    }
+
+    fun toggleHabitCompleted(habitId: String) {
+        val existing = activeHabitsById[habitId] ?: return
         val todayEpochDay = currentDateProvider().toEpochDay()
-        val baseHabit = currentHabit ?: createDefaultHabit()
-        val wasCompletedToday = baseHabit.isCompletedOn(todayEpochDay)
+        val wasCompletedToday = existing.isCompletedOn(todayEpochDay)
         val nextCompleted = !wasCompletedToday
         val nextCount = if (nextCompleted) {
-            baseHabit.completedCount + 1
+            existing.completedCount + 1
         } else {
-            (baseHabit.completedCount - 1).coerceAtLeast(0)
+            (existing.completedCount - 1).coerceAtLeast(0)
         }
-        val updatedHabit = baseHabit.copy(
+
+        val updatedHabit = existing.copy(
             lastCompletedEpochDay = if (nextCompleted) todayEpochDay else null,
             completedCount = nextCount,
             updatedAt = currentTimeMillisProvider(),
         )
-        currentHabit = updatedHabit
-        syncUiStateFromHabit(updatedHabit, todayEpochDay)
+        activeHabitsById = activeHabitsById + (updatedHabit.id to updatedHabit)
+        syncUiStateFromHabits(activeHabitsById.values.toList(), todayEpochDay)
         persistHabit(updatedHabit)
     }
 
-    fun startEditingTitle() {
-        _uiState.update { current ->
-            current.copy(
-                isEditingTitle = true,
-                draftTitle = current.habitTitle,
-            )
-        }
-    }
-
-    fun onDraftTitleChange(newDraft: String) {
-        _uiState.update { current ->
-            current.copy(draftTitle = newDraft)
-        }
-    }
-
-    fun saveHabitTitle() {
-        val baseHabit = currentHabit ?: createDefaultHabit()
-        val trimmed = _uiState.value.draftTitle.trim()
-        val finalTitle = trimmed.ifEmpty { baseHabit.title }
-        val updatedHabit = baseHabit.copy(
-            title = finalTitle,
+    fun deleteHabit(habitId: String) {
+        val existing = activeHabitsById[habitId] ?: return
+        val deletedHabit = existing.copy(
+            isDeleted = true,
             updatedAt = currentTimeMillisProvider(),
         )
-        currentHabit = updatedHabit
-        _uiState.update { current ->
-            current.copy(
-                habitTitle = finalTitle,
-                draftTitle = finalTitle,
-                isEditingTitle = false,
-            )
-        }
-        persistHabit(updatedHabit)
+        lastDeletedHabit = deletedHabit
+        activeHabitsById = activeHabitsById - habitId
+        syncUiStateFromHabits(
+            habits = activeHabitsById.values.toList(),
+            pendingUndoOverride = DeletedHabitNotice(
+                habitId = deletedHabit.id,
+                title = deletedHabit.title,
+            ),
+        )
+        persistHabit(deletedHabit)
     }
 
-    fun cancelEditingTitle() {
+    fun undoDeleteHabit() {
+        val deleted = lastDeletedHabit ?: return
+        val restoredHabit = deleted.copy(
+            isDeleted = false,
+            updatedAt = currentTimeMillisProvider(),
+        )
+        lastDeletedHabit = null
+        activeHabitsById = activeHabitsById + (restoredHabit.id to restoredHabit)
+        syncUiStateFromHabits(
+            habits = activeHabitsById.values.toList(),
+            clearPendingUndo = true,
+        )
+        persistHabit(restoredHabit)
+    }
+
+    fun dismissUndoDelete() {
+        lastDeletedHabit = null
         _uiState.update { current ->
-            current.copy(
-                draftTitle = current.habitTitle,
-                isEditingTitle = false,
-            )
+            current.copy(pendingUndoDelete = null)
         }
     }
 
-    private fun createDefaultHabit(): Habit = Habit(
-        id = idGenerator(),
-        title = Habit.DEFAULT_TITLE,
-        lastCompletedEpochDay = null,
-        completedCount = 0,
-        updatedAt = currentTimeMillisProvider(),
-        isDeleted = false,
-    )
-
-    private fun syncUiStateFromHabit(
-        habit: Habit,
+    private fun syncUiStateFromHabits(
+        habits: List<Habit>,
         todayEpochDay: Long = currentDateProvider().toEpochDay(),
+        pendingUndoOverride: DeletedHabitNotice? = null,
+        clearPendingUndo: Boolean = false,
     ) {
-        val completedToday = habit.isCompletedOn(todayEpochDay)
+        val sortedItems = habits
+            .sortedForDay(todayEpochDay)
+            .map { habit ->
+                val completedToday = habit.isCompletedOn(todayEpochDay)
+                HabitItemUiState(
+                    id = habit.id,
+                    title = habit.title,
+                    isCompletedToday = completedToday,
+                    completedCount = habit.completedCount,
+                    completionMessage = if (completedToday) COMPLETION_MESSAGE else "",
+                )
+            }
+        val (completed, remaining) = sortedItems.partition { it.isCompletedToday }
+
         _uiState.update { current ->
             current.copy(
-                habitTitle = habit.title,
-                isCompletedToday = completedToday,
-                completedCount = habit.completedCount,
-                draftTitle = if (current.isEditingTitle) current.draftTitle else habit.title,
-                completionMessage = if (completedToday) COMPLETION_MESSAGE else "",
+                habits = sortedItems,
+                remainingToday = remaining,
+                completedToday = completed,
+                pendingUndoDelete = when {
+                    clearPendingUndo -> null
+                    pendingUndoOverride != null -> pendingUndoOverride
+                    else -> current.pendingUndoDelete
+                },
             )
         }
     }
