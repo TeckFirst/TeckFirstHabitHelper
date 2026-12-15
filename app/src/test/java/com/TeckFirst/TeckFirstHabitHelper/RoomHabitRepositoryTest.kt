@@ -13,8 +13,10 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
 import java.util.UUID
@@ -24,17 +26,17 @@ class RoomHabitRepositoryTest {
     private class FakeHabitDao : HabitDao {
         private val entities = MutableStateFlow<Map<String, HabitEntity>>(emptyMap())
 
-        override fun observePrimaryHabit(): Flow<HabitEntity?> =
+        override fun observeActiveHabits(): Flow<List<HabitEntity>> =
             entities.map { map ->
                 map.values
                     .filterNot { it.isDeleted }
-                    .maxByOrNull { it.updatedAt }
+                    .sortedByDescending { it.updatedAt }
             }
 
-        override suspend fun getPrimaryHabit(): HabitEntity? =
+        override suspend fun getActiveHabits(): List<HabitEntity> =
             entities.value.values
                 .filterNot { it.isDeleted }
-                .maxByOrNull { it.updatedAt }
+                .sortedByDescending { it.updatedAt }
 
         override suspend fun getById(id: String): HabitEntity? = entities.value[id]
 
@@ -44,59 +46,63 @@ class RoomHabitRepositoryTest {
     }
 
     @Test
-    fun habitEntity_defaultsToUuidIdAndNotDeleted() {
-        val entity = HabitEntity(
-            title = "Daily Walk",
-            updatedAt = 1_781_500_000_000L,
-        )
+    fun habitEntity_defaultsToUniqueUuidIdsAndNotDeleted() {
+        val first = HabitEntity(title = "Daily Walk", updatedAt = 1_000L)
+        val second = HabitEntity(title = "Meditate", updatedAt = 2_000L)
 
-        assertEquals(entity.id, UUID.fromString(entity.id).toString())
-        assertEquals("Daily Walk", entity.title)
-        assertNull(entity.lastCompletedEpochDay)
-        assertEquals(0, entity.completedCount)
-        assertFalse(entity.isDeleted)
+        assertNotEquals(first.id, second.id)
+        assertEquals(first.id, UUID.fromString(first.id).toString())
+        assertEquals(second.id, UUID.fromString(second.id).toString())
+        assertNull(first.lastCompletedEpochDay)
+        assertEquals(0, first.completedCount)
+        assertFalse(first.isDeleted)
     }
 
     @Test
-    fun upsertAndRead_mapsAllFieldsBetweenEntityAndDomain() = runTest {
+    fun upsertAndReadMultipleHabits_mapsAllFieldsAndExcludesSoftDeleted() = runTest {
         val dao = FakeHabitDao()
         val repository = RoomHabitRepository(dao)
         val epochDay = LocalDate.of(2026, 6, 15).toEpochDay()
-        val habit = Habit(
+
+        val walk = Habit(
             id = UUID.randomUUID().toString(),
-            title = "Read 15 Pages",
+            title = "Daily Walk",
             lastCompletedEpochDay = epochDay,
             completedCount = 7,
-            updatedAt = 1_781_500_000_000L,
+            updatedAt = 2_000L,
             isDeleted = false,
         )
-
-        repository.upsertHabit(habit)
-
-        val fetched = repository.getPrimaryHabit()
-        val observed = repository.observePrimaryHabit().first()
-        assertEquals(habit, fetched)
-        assertEquals(habit, observed)
-        assertEquals(habit, habit.toEntity().toDomain())
-    }
-
-    @Test
-    fun softDeletedHabit_isExcludedFromPrimaryQueries() = runTest {
-        val dao = FakeHabitDao()
-        val repository = RoomHabitRepository(dao)
-        val deletedHabit = Habit(
+        val read = Habit(
+            id = UUID.randomUUID().toString(),
+            title = "Read 15 Pages",
+            lastCompletedEpochDay = null,
+            completedCount = 2,
+            updatedAt = 3_000L,
+            isDeleted = false,
+        )
+        val deleted = Habit(
             id = UUID.randomUUID().toString(),
             title = "Archived Habit",
             lastCompletedEpochDay = null,
-            completedCount = 3,
-            updatedAt = 1_781_500_000_000L,
+            completedCount = 5,
+            updatedAt = 4_000L,
             isDeleted = true,
         )
 
-        repository.upsertHabit(deletedHabit)
+        repository.upsertHabit(walk)
+        repository.upsertHabit(read)
+        repository.upsertHabit(deleted)
 
-        assertNull(repository.getPrimaryHabit())
-        assertNull(repository.observePrimaryHabit().first())
-        assertNotNull(dao.getById(deletedHabit.id))
+        val fetched = repository.getActiveHabits()
+        val observed = repository.observeActiveHabits().first()
+        assertEquals(listOf(read, walk), fetched)
+        assertEquals(listOf(read, walk), observed)
+        assertTrue(fetched.none { it.isDeleted })
+        assertEquals(walk, walk.toEntity().toDomain())
+
+        // Soft-deleted record remains retrievable by ID for Undo/sync
+        val deletedById = repository.getHabitById(deleted.id)
+        assertNotNull(deletedById)
+        assertTrue(deletedById!!.isDeleted)
     }
 }

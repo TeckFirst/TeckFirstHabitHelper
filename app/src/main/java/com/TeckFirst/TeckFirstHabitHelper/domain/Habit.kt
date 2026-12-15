@@ -14,3 +14,11 @@ data class Habit(
         const val DEFAULT_TITLE = "Daily Walk"
     }
 }
+
+fun List<Habit>.sortedForDay(todayEpochDay: Long): List<Habit> =
+    filterNot { it.isDeleted }
+        .sortedWith(
+            compareBy<Habit> { it.isCompletedOn(todayEpochDay) }
+                .thenBy { it.title.lowercase() }
+                .thenBy { it.id },
+        )

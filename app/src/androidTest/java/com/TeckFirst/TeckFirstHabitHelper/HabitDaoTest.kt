@@ -10,7 +10,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -37,43 +38,39 @@ class HabitDaoTest {
     }
 
     @Test
-    fun upsertAndQueryPrimaryHabit_persistsCompletionAndCount() = runTest {
+    fun upsertAndQueryMultipleHabits_excludesSoftDeletedAndSupportsUndoRestore() = runTest {
         val todayEpochDay = LocalDate.of(2026, 6, 15).toEpochDay()
-        val initial = HabitEntity(
+        val walk = HabitEntity(
             title = "Daily Walk",
-            lastCompletedEpochDay = null,
-            completedCount = 0,
+            lastCompletedEpochDay = todayEpochDay,
+            completedCount = 3,
             updatedAt = 1_000L,
         )
-
-        habitDao.upsert(initial)
-        assertEquals(initial, habitDao.getPrimaryHabit())
-
-        val completed = initial.copy(
-            lastCompletedEpochDay = todayEpochDay,
+        val read = HabitEntity(
+            title = "Read",
+            lastCompletedEpochDay = null,
             completedCount = 1,
             updatedAt = 2_000L,
         )
-        habitDao.upsert(completed)
 
-        val fetched = habitDao.getPrimaryHabit()
-        assertEquals(completed, fetched)
-        assertEquals(completed, habitDao.observePrimaryHabit().first())
-    }
+        habitDao.upsert(walk)
+        habitDao.upsert(read)
 
-    @Test
-    fun softDeletedHabit_isNotReturnedByPrimaryQuery() = runTest {
-        val deleted = HabitEntity(
-            title = "Old Habit",
-            lastCompletedEpochDay = null,
-            completedCount = 2,
-            updatedAt = 1_000L,
-            isDeleted = true,
-        )
+        assertEquals(listOf(read, walk), habitDao.getActiveHabits())
+        assertEquals(listOf(read, walk), habitDao.observeActiveHabits().first())
 
-        habitDao.upsert(deleted)
+        // Soft-delete walk
+        val deletedWalk = walk.copy(isDeleted = true, updatedAt = 3_000L)
+        habitDao.upsert(deletedWalk)
 
-        assertNull(habitDao.getPrimaryHabit())
-        assertEquals(deleted, habitDao.getById(deleted.id))
+        assertEquals(listOf(read), habitDao.getActiveHabits())
+        assertTrue(habitDao.getById(walk.id)!!.isDeleted)
+
+        // Restore via Undo
+        val restoredWalk = deletedWalk.copy(isDeleted = false, updatedAt = 4_000L)
+        habitDao.upsert(restoredWalk)
+
+        assertEquals(listOf(restoredWalk, read), habitDao.getActiveHabits())
+        assertFalse(habitDao.getById(walk.id)!!.isDeleted)
     }
 }

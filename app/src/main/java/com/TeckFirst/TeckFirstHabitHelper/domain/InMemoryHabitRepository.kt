@@ -4,17 +4,27 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
 
-class InMemoryHabitRepository(initialHabit: Habit? = null) : HabitRepository {
+class InMemoryHabitRepository(
+    initialHabits: List<Habit> = emptyList(),
+) : HabitRepository {
 
-    private val habitState = MutableStateFlow(initialHabit)
+    private val habitsState = MutableStateFlow(initialHabits.associateBy { it.id })
 
-    override fun observePrimaryHabit(): Flow<Habit?> =
-        habitState.map { habit -> habit?.takeUnless { it.isDeleted } }
+    override fun observeActiveHabits(): Flow<List<Habit>> =
+        habitsState.map { map ->
+            map.values
+                .filterNot { it.isDeleted }
+                .sortedByDescending { it.updatedAt }
+        }
 
-    override suspend fun getPrimaryHabit(): Habit? =
-        habitState.value?.takeUnless { it.isDeleted }
+    override suspend fun getActiveHabits(): List<Habit> =
+        habitsState.value.values
+            .filterNot { it.isDeleted }
+            .sortedByDescending { it.updatedAt }
+
+    override suspend fun getHabitById(id: String): Habit? = habitsState.value[id]
 
     override suspend fun upsertHabit(habit: Habit) {
-        habitState.value = habit
+        habitsState.value = habitsState.value + (habit.id to habit)
     }
 }

@@ -7,21 +7,30 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -33,7 +42,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -76,6 +88,7 @@ fun HabitTrackerRoute(
     modifier: Modifier = Modifier,
 ) {
     val uiState by habitViewModel.uiState.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
     val lifecycleOwner = LocalLifecycleOwner.current
 
     DisposableEffect(lifecycleOwner, habitViewModel) {
@@ -100,13 +113,29 @@ fun HabitTrackerRoute(
         }
     }
 
+    LaunchedEffect(uiState.pendingUndoDelete) {
+        val deletedNotice = uiState.pendingUndoDelete ?: return@LaunchedEffect
+        val result = snackbarHostState.showSnackbar(
+            message = "Deleted \"${deletedNotice.title}\"",
+            actionLabel = "Undo",
+            duration = SnackbarDuration.Short,
+        )
+        when (result) {
+            SnackbarResult.ActionPerformed -> habitViewModel.undoDeleteHabit()
+            SnackbarResult.Dismissed -> habitViewModel.dismissUndoDelete()
+        }
+    }
+
     HabitTrackerScreen(
         uiState = uiState,
-        onToggleCompleted = habitViewModel::toggleCompletedToday,
-        onStartEdit = habitViewModel::startEditingTitle,
-        onDraftChange = habitViewModel::onDraftTitleChange,
-        onSaveTitle = habitViewModel::saveHabitTitle,
-        onCancelEdit = habitViewModel::cancelEditingTitle,
+        snackbarHostState = snackbarHostState,
+        onToggleCompleted = habitViewModel::toggleHabitCompleted,
+        onOpenCreateDialog = habitViewModel::openCreateHabitDialog,
+        onOpenEditDialog = habitViewModel::openEditHabitDialog,
+        onDeleteHabit = habitViewModel::deleteHabit,
+        onDialogTitleChange = habitViewModel::onDialogTitleChange,
+        onSaveDialog = habitViewModel::saveHabitFromDialog,
+        onDismissDialog = habitViewModel::dismissHabitDialog,
         modifier = modifier,
     )
 }
@@ -115,11 +144,14 @@ fun HabitTrackerRoute(
 @Composable
 fun HabitTrackerScreen(
     uiState: HabitUiState,
-    onToggleCompleted: () -> Unit,
-    onStartEdit: () -> Unit,
-    onDraftChange: (String) -> Unit,
-    onSaveTitle: () -> Unit,
-    onCancelEdit: () -> Unit,
+    snackbarHostState: SnackbarHostState,
+    onToggleCompleted: (String) -> Unit,
+    onOpenCreateDialog: () -> Unit,
+    onOpenEditDialog: (String) -> Unit,
+    onDeleteHabit: (String) -> Unit,
+    onDialogTitleChange: (String) -> Unit,
+    onSaveDialog: () -> Unit,
+    onDismissDialog: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Scaffold(
@@ -129,115 +161,105 @@ fun HabitTrackerScreen(
                 title = { Text("TeckFirst Habit Helper") },
             )
         },
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            TotalCompletionsCard(
-                completedCount = uiState.completedCount,
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                ),
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        floatingActionButton = {
+            FloatingActionButton(
+                onClick = onOpenCreateDialog,
+                modifier = Modifier.semantics { contentDescription = "Add habit" },
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    if (uiState.isEditingTitle) {
-                        OutlinedTextField(
-                            value = uiState.draftTitle,
-                            onValueChange = onDraftChange,
-                            label = { Text("Daily Habit") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
+                Text(
+                    text = "+",
+                    style = MaterialTheme.typography.headlineMedium,
+                )
+            }
+        },
+    ) { innerPadding ->
+        if (uiState.isEmpty) {
+            EmptyHabitsState(
+                onCreateHabitClick = onOpenCreateDialog,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .padding(24.dp),
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    top = 12.dp,
+                    end = 16.dp,
+                    bottom = 88.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                item(key = "summary_card") {
+                    TotalCompletionsCard(
+                        totalCompletions = uiState.totalCompletions,
+                        completedTodayCount = uiState.completedToday.size,
+                        totalHabitsCount = uiState.habits.size,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                if (uiState.remainingToday.isNotEmpty()) {
+                    item(key = "remaining_header") {
+                        SectionHeader(
+                            title = "Remaining Today (${uiState.remainingToday.size})",
                         )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Row(
-                            horizontalArrangement = Arrangement.End,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            TextButton(onClick = onCancelEdit) {
-                                Text("Cancel")
-                            }
-                            Button(onClick = onSaveTitle) {
-                                Text("Save")
-                            }
-                        }
-                    } else {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(onClick = onToggleCompleted),
-                        ) {
-                            Checkbox(
-                                checked = uiState.isCompletedToday,
-                                onCheckedChange = { onToggleCompleted() },
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = uiState.habitTitle,
-                                    style = MaterialTheme.typography.titleLarge,
-                                )
-                                Text(
-                                    text = if (uiState.isCompletedToday) {
-                                        "Completed today"
-                                    } else {
-                                        "Daily habit • Not done yet"
-                                    },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            TextButton(onClick = onStartEdit) {
-                                Text("Edit")
-                            }
-                        }
+                    }
+                    items(
+                        items = uiState.remainingToday,
+                        key = { it.id },
+                    ) { habit ->
+                        HabitRowCard(
+                            habit = habit,
+                            onToggleCompleted = { onToggleCompleted(habit.id) },
+                            onEditClick = { onOpenEditDialog(habit.id) },
+                            onDeleteClick = { onDeleteHabit(habit.id) },
+                        )
+                    }
+                }
+
+                if (uiState.completedToday.isNotEmpty()) {
+                    item(key = "completed_header") {
+                        SectionHeader(
+                            title = "Completed Today (${uiState.completedToday.size})",
+                        )
+                    }
+                    items(
+                        items = uiState.completedToday,
+                        key = { it.id },
+                    ) { habit ->
+                        HabitRowCard(
+                            habit = habit,
+                            onToggleCompleted = { onToggleCompleted(habit.id) },
+                            onEditClick = { onOpenEditDialog(habit.id) },
+                            onDeleteClick = { onDeleteHabit(habit.id) },
+                        )
                     }
                 }
             }
+        }
 
-            OutlinedButton(
-                onClick = onToggleCompleted,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    if (uiState.isCompletedToday) {
-                        "Undo for Today"
-                    } else {
-                        "Mark Done for Today"
-                    },
-                )
-            }
-
-            if (uiState.isCompletedToday && uiState.completionMessage.isNotBlank()) {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    ),
-                ) {
-                    Text(
-                        text = uiState.completionMessage,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(16.dp),
-                    )
-                }
-            }
+        uiState.editorDialog?.let { dialogState ->
+            HabitEditorDialog(
+                dialogState = dialogState,
+                onTitleChange = onDialogTitleChange,
+                onConfirm = onSaveDialog,
+                onDismiss = onDismissDialog,
+            )
         }
     }
 }
 
 @Composable
 fun TotalCompletionsCard(
-    completedCount: Int,
+    totalCompletions: Int,
+    completedTodayCount: Int,
+    totalHabitsCount: Int,
     modifier: Modifier = Modifier,
 ) {
     Card(
@@ -260,13 +282,13 @@ fun TotalCompletionsCard(
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                 )
                 Text(
-                    text = "Lifetime progress",
+                    text = "$completedTodayCount of $totalHabitsCount done today",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                 )
             }
             Text(
-                text = completedCount.toString(),
+                text = totalCompletions.toString(),
                 style = MaterialTheme.typography.displaySmall,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -275,41 +297,241 @@ fun TotalCompletionsCard(
     }
 }
 
-@Preview(showBackground = true, name = "Habit Tracker - Not Completed")
 @Composable
-private fun HabitTrackerScreenPreview() {
+fun SectionHeader(
+    title: String,
+    modifier: Modifier = Modifier,
+) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = modifier.padding(top = 4.dp, bottom = 2.dp),
+    )
+}
+
+@Composable
+fun HabitRowCard(
+    habit: HabitItemUiState,
+    onToggleCompleted: () -> Unit,
+    onEditClick: () -> Unit,
+    onDeleteClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val containerColor = if (habit.isCompletedToday) {
+        MaterialTheme.colorScheme.surfaceContainerHighest
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
+
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = containerColor),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggleCompleted),
+            ) {
+                Checkbox(
+                    checked = habit.isCompletedToday,
+                    onCheckedChange = { onToggleCompleted() },
+                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 4.dp),
+                ) {
+                    Text(
+                        text = habit.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (habit.isCompletedToday) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                    )
+                    Text(
+                        text = "Total completions: ${habit.completedCount}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            if (habit.isCompletedToday && habit.completionMessage.isNotBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, top = 6.dp, end = 12.dp),
+                ) {
+                    Text(
+                        text = habit.completionMessage,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(onClick = onEditClick) {
+                    Text("Edit")
+                }
+                TextButton(
+                    onClick = onDeleteClick,
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ),
+                ) {
+                    Text("Delete")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun EmptyHabitsState(
+    onCreateHabitClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            text = "No daily habits yet",
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = "Start small and build momentum. Tap + below to add your first daily habit.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(modifier = Modifier.height(20.dp))
+        Button(onClick = onCreateHabitClick) {
+            Text("Create First Habit")
+        }
+    }
+}
+
+@Composable
+fun HabitEditorDialog(
+    dialogState: HabitEditorDialogState,
+    onTitleChange: (String) -> Unit,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(if (dialogState.isEditing) "Edit Habit" else "New Daily Habit")
+        },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = dialogState.draftTitle,
+                    onValueChange = onTitleChange,
+                    label = { Text("Habit title") },
+                    placeholder = { Text("e.g. Daily Walk") },
+                    singleLine = true,
+                    isError = dialogState.showValidationError,
+                    supportingText = if (dialogState.showValidationError) {
+                        { Text("Please enter a habit title") }
+                    } else {
+                        null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = onConfirm) {
+                Text(if (dialogState.isEditing) "Save" else "Add")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    )
+}
+
+@Preview(showBackground = true, name = "Multi-Habit Tracker - Populated")
+@Composable
+private fun HabitTrackerScreenPopulatedPreview() {
+    val remaining = listOf(
+        HabitItemUiState(id = "1", title = "Daily Walk", isCompletedToday = false, completedCount = 12),
+        HabitItemUiState(id = "2", title = "Read 20 Minutes", isCompletedToday = false, completedCount = 5),
+    )
+    val completed = listOf(
+        HabitItemUiState(
+            id = "3",
+            title = "Drink Water",
+            isCompletedToday = true,
+            completedCount = 24,
+            completionMessage = HabitViewModel.COMPLETION_MESSAGE,
+        ),
+    )
     MaterialTheme {
         HabitTrackerScreen(
             uiState = HabitUiState(
-                habitTitle = "Daily Walk",
-                isCompletedToday = false,
-                completedCount = 12,
+                habits = remaining + completed,
+                remainingToday = remaining,
+                completedToday = completed,
             ),
+            snackbarHostState = remember { SnackbarHostState() },
             onToggleCompleted = {},
-            onStartEdit = {},
-            onDraftChange = {},
-            onSaveTitle = {},
-            onCancelEdit = {},
+            onOpenCreateDialog = {},
+            onOpenEditDialog = {},
+            onDeleteHabit = {},
+            onDialogTitleChange = {},
+            onSaveDialog = {},
+            onDismissDialog = {},
         )
     }
 }
 
-@Preview(showBackground = true, name = "Habit Tracker - Completed")
+@Preview(showBackground = true, name = "Multi-Habit Tracker - Empty State")
 @Composable
-private fun HabitTrackerScreenCompletedPreview() {
+private fun HabitTrackerScreenEmptyPreview() {
     MaterialTheme {
         HabitTrackerScreen(
-            uiState = HabitUiState(
-                habitTitle = "Daily Walk",
-                isCompletedToday = true,
-                completedCount = 13,
-                completionMessage = HabitViewModel.COMPLETION_MESSAGE,
-            ),
+            uiState = HabitUiState(),
+            snackbarHostState = remember { SnackbarHostState() },
             onToggleCompleted = {},
-            onStartEdit = {},
-            onDraftChange = {},
-            onSaveTitle = {},
-            onCancelEdit = {},
+            onOpenCreateDialog = {},
+            onOpenEditDialog = {},
+            onDeleteHabit = {},
+            onDialogTitleChange = {},
+            onSaveDialog = {},
+            onDismissDialog = {},
+        )
+    }
+}
+
+@Preview(showBackground = true, name = "Habit Editor Dialog")
+@Composable
+private fun HabitEditorDialogPreview() {
+    MaterialTheme {
+        HabitEditorDialog(
+            dialogState = HabitEditorDialogState(draftTitle = "Evening Stretch"),
+            onTitleChange = {},
+            onConfirm = {},
+            onDismiss = {},
         )
     }
 }
