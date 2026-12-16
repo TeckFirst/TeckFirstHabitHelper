@@ -7,6 +7,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,7 +19,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -27,7 +31,9 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
@@ -37,12 +43,16 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
@@ -62,6 +72,8 @@ import com.TeckFirst.TeckFirstHabitHelper.data.RoomHabitRepository
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitScheduler
 import com.TeckFirst.TeckFirstHabitHelper.domain.IntervalUnit
 import kotlinx.coroutines.delay
+import kotlinx.datetime.DayOfWeek
+import kotlinx.datetime.LocalTime
 import kotlin.time.Duration.Companion.seconds
 
 class MainActivity : ComponentActivity() {
@@ -136,6 +148,10 @@ fun HabitTrackerRoute(
         onDialogTitleChange = habitViewModel::onDialogTitleChange,
         onDialogIntervalValueChange = habitViewModel::onDialogIntervalValueChange,
         onDialogIntervalUnitChange = habitViewModel::onDialogIntervalUnitChange,
+        onDialogToggleScheduledDay = habitViewModel::onDialogToggleScheduledDay,
+        onDialogScheduledDaysChange = habitViewModel::onDialogScheduledDaysChange,
+        onDialogAddScheduledTime = habitViewModel::onDialogAddScheduledTime,
+        onDialogRemoveScheduledTime = habitViewModel::onDialogRemoveScheduledTime,
         onSaveDialog = habitViewModel::saveHabitFromDialog,
         onDismissDialog = habitViewModel::dismissHabitDialog,
         modifier = modifier,
@@ -154,6 +170,10 @@ fun HabitTrackerScreen(
     onDialogTitleChange: (String) -> Unit,
     onDialogIntervalValueChange: (String) -> Unit,
     onDialogIntervalUnitChange: (IntervalUnit) -> Unit,
+    onDialogToggleScheduledDay: (DayOfWeek) -> Unit,
+    onDialogScheduledDaysChange: (Set<DayOfWeek>) -> Unit,
+    onDialogAddScheduledTime: (LocalTime) -> Unit,
+    onDialogRemoveScheduledTime: (LocalTime) -> Unit,
     onSaveDialog: () -> Unit,
     onDismissDialog: () -> Unit,
     modifier: Modifier = Modifier,
@@ -254,6 +274,10 @@ fun HabitTrackerScreen(
                 onTitleChange = onDialogTitleChange,
                 onIntervalValueChange = onDialogIntervalValueChange,
                 onIntervalUnitChange = onDialogIntervalUnitChange,
+                onToggleScheduledDay = onDialogToggleScheduledDay,
+                onScheduledDaysChange = onDialogScheduledDaysChange,
+                onAddScheduledTime = onDialogAddScheduledTime,
+                onRemoveScheduledTime = onDialogRemoveScheduledTime,
                 onConfirm = onSaveDialog,
                 onDismiss = onDismissDialog,
             )
@@ -400,7 +424,7 @@ fun HabitRowCard(
                     Spacer(modifier = Modifier.height(6.dp))
                     StatusBadge(
                         text = habit.dueStatusBadge,
-                        isDueNow = !habit.isCompletedToday,
+                        isDueNow = habit.dueStatusBadge == "Due now",
                     )
                 }
             }
@@ -458,7 +482,7 @@ fun EmptyHabitsState(
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = "Start small and build momentum. Tap + below to create a daily, hourly, or multi-day habit.",
+            text = "Start small and build momentum. Tap + below to create a daily, interval, or prescheduled habit.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
@@ -470,20 +494,40 @@ fun EmptyHabitsState(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun HabitEditorDialog(
     dialogState: HabitEditorDialogState,
     onTitleChange: (String) -> Unit,
     onIntervalValueChange: (String) -> Unit,
     onIntervalUnitChange: (IntervalUnit) -> Unit,
+    onToggleScheduledDay: (DayOfWeek) -> Unit,
+    onScheduledDaysChange: (Set<DayOfWeek>) -> Unit,
+    onAddScheduledTime: (LocalTime) -> Unit,
+    onRemoveScheduledTime: (LocalTime) -> Unit,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    var showTimePicker by remember { mutableStateOf(false) }
+
     val parsedValue = dialogState.intervalValueInput.toIntOrNull()
-    val schedulePreview = if (parsedValue != null && parsedValue >= 1) {
-        HabitScheduler.formatIntervalLabel(parsedValue, dialogState.intervalUnit)
-    } else {
-        "Enter a positive number"
+    val schedulePreview = when (dialogState.intervalUnit) {
+        IntervalUnit.PRESCHEDULED -> HabitScheduler.formatIntervalLabel(
+            intervalValue = 1,
+            intervalUnit = IntervalUnit.PRESCHEDULED,
+            scheduledDays = dialogState.scheduledDays,
+            scheduledTimes = dialogState.scheduledTimes,
+        )
+
+        IntervalUnit.HOURS, IntervalUnit.DAYS -> {
+            if (parsedValue != null && parsedValue >= 1) {
+                HabitScheduler.formatIntervalLabel(parsedValue, dialogState.intervalUnit)
+            } else {
+                "Enter a positive number"
+            }
+        }
+
+        IntervalUnit.UNSCHEDULED -> "Unscheduled"
     }
 
     AlertDialog(
@@ -492,7 +536,10 @@ fun HabitEditorDialog(
             Text(if (dialogState.isEditing) "Edit Habit" else "New Habit")
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 OutlinedTextField(
                     value = dialogState.draftTitle,
                     onValueChange = onTitleChange,
@@ -509,50 +556,156 @@ fun HabitEditorDialog(
                 )
 
                 Text(
-                    text = "Repeat every",
+                    text = "Schedule type",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth(),
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    OutlinedTextField(
-                        value = dialogState.intervalValueInput,
-                        onValueChange = onIntervalValueChange,
-                        singleLine = true,
-                        isError = dialogState.showIntervalError,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.width(88.dp),
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    FilterChip(
-                        selected = dialogState.intervalUnit == IntervalUnit.HOURS,
-                        onClick = { onIntervalUnitChange(IntervalUnit.HOURS) },
-                        label = { Text("Hours") },
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
                     FilterChip(
                         selected = dialogState.intervalUnit == IntervalUnit.DAYS,
                         onClick = { onIntervalUnitChange(IntervalUnit.DAYS) },
                         label = { Text("Days") },
                     )
+                    FilterChip(
+                        selected = dialogState.intervalUnit == IntervalUnit.HOURS,
+                        onClick = { onIntervalUnitChange(IntervalUnit.HOURS) },
+                        label = { Text("Hours") },
+                    )
+                    FilterChip(
+                        selected = dialogState.intervalUnit == IntervalUnit.PRESCHEDULED,
+                        onClick = { onIntervalUnitChange(IntervalUnit.PRESCHEDULED) },
+                        label = { Text("Scheduled") },
+                    )
                 }
 
-                Text(
-                    text = if (dialogState.showIntervalError) {
-                        "Interval must be at least 1"
+                if (dialogState.intervalUnit == IntervalUnit.PRESCHEDULED) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Days of week",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        TextButton(
+                            onClick = {
+                                val allSelected = dialogState.scheduledDays.size == DayOfWeek.entries.size
+                                onScheduledDaysChange(
+                                    if (allSelected) {
+                                        setOf(DayOfWeek.MONDAY, DayOfWeek.WEDNESDAY, DayOfWeek.FRIDAY)
+                                    } else {
+                                        DayOfWeek.entries.toSet()
+                                    },
+                                )
+                            },
+                        ) {
+                            Text(
+                                if (dialogState.scheduledDays.size == DayOfWeek.entries.size) {
+                                    "M/W/F"
+                                } else {
+                                    "Every day"
+                                },
+                            )
+                        }
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        DayOfWeek.entries.forEach { day ->
+                            FilterChip(
+                                selected = day in dialogState.scheduledDays,
+                                onClick = { onToggleScheduledDay(day) },
+                                label = { Text(day.shortChipLabel()) },
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "Times of day",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        dialogState.scheduledTimes.forEach { time ->
+                            InputChip(
+                                selected = true,
+                                onClick = { onRemoveScheduledTime(time) },
+                                label = { Text("${HabitScheduler.formatLocalTime(time)} ×") },
+                            )
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = { showTimePicker = true },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("+ Add time")
+                    }
+
+                    if (dialogState.showScheduleError) {
+                        Text(
+                            text = "Select at least one day and one time",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
                     } else {
-                        "Schedule: $schedulePreview"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (dialogState.showIntervalError) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
+                        Text(
+                            text = "Schedule: $schedulePreview",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "Repeat every",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        OutlinedTextField(
+                            value = dialogState.intervalValueInput,
+                            onValueChange = onIntervalValueChange,
+                            singleLine = true,
+                            isError = dialogState.showIntervalError,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.width(88.dp),
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = if (dialogState.intervalUnit == IntervalUnit.HOURS) "hour(s)" else "day(s)",
+                            style = MaterialTheme.typography.bodyLarge,
+                        )
+                    }
+
+                    Text(
+                        text = if (dialogState.showIntervalError) {
+                            "Interval must be at least 1"
+                        } else {
+                            "Schedule: $schedulePreview"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (dialogState.showIntervalError) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
             }
         },
         confirmButton = {
@@ -566,9 +719,48 @@ fun HabitEditorDialog(
             }
         },
     )
+
+    if (showTimePicker) {
+        val defaultHour = if (dialogState.scheduledTimes.isEmpty()) 8 else 18
+        val timePickerState = rememberTimePickerState(
+            initialHour = defaultHour,
+            initialMinute = 0,
+            is24Hour = false,
+        )
+        AlertDialog(
+            onDismissRequest = { showTimePicker = false },
+            title = { Text("Pick a time") },
+            text = { TimePicker(state = timePickerState) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onAddScheduledTime(LocalTime(timePickerState.hour, timePickerState.minute))
+                        showTimePicker = false
+                    },
+                ) {
+                    Text("Add")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTimePicker = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
 }
 
-@Preview(showBackground = true, name = "Flexible Intervals Tracker - Populated")
+private fun DayOfWeek.shortChipLabel(): String = when (this) {
+    DayOfWeek.MONDAY -> "Mon"
+    DayOfWeek.TUESDAY -> "Tue"
+    DayOfWeek.WEDNESDAY -> "Wed"
+    DayOfWeek.THURSDAY -> "Thu"
+    DayOfWeek.FRIDAY -> "Fri"
+    DayOfWeek.SATURDAY -> "Sat"
+    DayOfWeek.SUNDAY -> "Sun"
+}
+
+@Preview(showBackground = true, name = "Prescheduled & Interval Tracker - Populated")
 @Composable
 private fun HabitTrackerScreenPopulatedPreview() {
     val dueNow = listOf(
@@ -582,28 +774,29 @@ private fun HabitTrackerScreenPopulatedPreview() {
             intervalLabel = "Daily",
             dueStatusBadge = "Due now",
         ),
+        HabitItemUiState(
+            id = "2",
+            title = "Evening Vitamins",
+            isCompletedToday = false,
+            completedCount = 9,
+            intervalUnit = IntervalUnit.PRESCHEDULED,
+            scheduledDays = setOf(DayOfWeek.MONDAY, DayOfWeek.WEDNESDAY, DayOfWeek.FRIDAY),
+            scheduledTimes = listOf(LocalTime(8, 0), LocalTime(18, 0)),
+            intervalLabel = "Mon, Wed, Fri • 8:00 AM, 6:00 PM",
+            dueStatusBadge = "Due at 6:00 PM",
+        ),
     )
     val completed = listOf(
         HabitItemUiState(
-            id = "2",
-            title = "Hydrate",
+            id = "3",
+            title = "Morning Meditation",
             isCompletedToday = true,
             completedCount = 24,
-            intervalValue = 7,
-            intervalUnit = IntervalUnit.HOURS,
-            intervalLabel = "Every 7 hours",
-            dueStatusBadge = "Due in 4 hours",
-            completionMessage = HabitViewModel.COMPLETION_MESSAGE,
-        ),
-        HabitItemUiState(
-            id = "3",
-            title = "Strength Training",
-            isCompletedToday = true,
-            completedCount = 6,
-            intervalValue = 3,
-            intervalUnit = IntervalUnit.DAYS,
-            intervalLabel = "Every 3 days",
-            dueStatusBadge = "Next due Thursday",
+            intervalUnit = IntervalUnit.PRESCHEDULED,
+            scheduledDays = setOf(DayOfWeek.MONDAY, DayOfWeek.WEDNESDAY, DayOfWeek.FRIDAY),
+            scheduledTimes = listOf(LocalTime(8, 0)),
+            intervalLabel = "Mon, Wed, Fri • 8:00 AM",
+            dueStatusBadge = "Next: Wed at 8:00 AM",
             completionMessage = HabitViewModel.COMPLETION_MESSAGE,
         ),
     )
@@ -622,45 +815,34 @@ private fun HabitTrackerScreenPopulatedPreview() {
             onDialogTitleChange = {},
             onDialogIntervalValueChange = {},
             onDialogIntervalUnitChange = {},
+            onDialogToggleScheduledDay = {},
+            onDialogScheduledDaysChange = {},
+            onDialogAddScheduledTime = {},
+            onDialogRemoveScheduledTime = {},
             onSaveDialog = {},
             onDismissDialog = {},
         )
     }
 }
 
-@Preview(showBackground = true, name = "Flexible Intervals - Empty State")
+@Preview(showBackground = true, name = "Habit Editor Dialog - Prescheduled")
 @Composable
-private fun HabitTrackerScreenEmptyPreview() {
-    MaterialTheme {
-        HabitTrackerScreen(
-            uiState = HabitUiState(),
-            snackbarHostState = remember { SnackbarHostState() },
-            onToggleCompleted = {},
-            onOpenCreateDialog = {},
-            onOpenEditDialog = {},
-            onDeleteHabit = {},
-            onDialogTitleChange = {},
-            onDialogIntervalValueChange = {},
-            onDialogIntervalUnitChange = {},
-            onSaveDialog = {},
-            onDismissDialog = {},
-        )
-    }
-}
-
-@Preview(showBackground = true, name = "Habit Editor Dialog - Intervals")
-@Composable
-private fun HabitEditorDialogPreview() {
+private fun HabitEditorDialogPrescheduledPreview() {
     MaterialTheme {
         HabitEditorDialog(
             dialogState = HabitEditorDialogState(
-                draftTitle = "Strength Training",
-                intervalValueInput = "3",
-                intervalUnit = IntervalUnit.DAYS,
+                draftTitle = "Take Vitamins",
+                intervalUnit = IntervalUnit.PRESCHEDULED,
+                scheduledDays = setOf(DayOfWeek.MONDAY, DayOfWeek.WEDNESDAY, DayOfWeek.FRIDAY),
+                scheduledTimes = listOf(LocalTime(8, 0), LocalTime(18, 0)),
             ),
             onTitleChange = {},
             onIntervalValueChange = {},
             onIntervalUnitChange = {},
+            onToggleScheduledDay = {},
+            onScheduledDaysChange = {},
+            onAddScheduledTime = {},
+            onRemoveScheduledTime = {},
             onConfirm = {},
             onDismiss = {},
         )

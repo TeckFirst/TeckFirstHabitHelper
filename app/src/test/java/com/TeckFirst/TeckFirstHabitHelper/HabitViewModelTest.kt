@@ -398,4 +398,97 @@ class HabitViewModelTest {
         assertEquals("Due now", item.dueStatusBadge)
         assertEquals(0, repository.getHabitById(habitId)?.completedCount)
     }
+
+    @Test
+    fun prescheduledHabit_createCompleteSameDayAndRollOverWeekViaViewModel() = runTest {
+        // Start on Monday, June 15, 2026 at 08:00 UTC
+        var nowMillis = utcMillis(2026, 6, 15, 8, 0)
+        val repository = InMemoryHabitRepository()
+        val viewModel = HabitViewModel(
+            repository = repository,
+            currentTimeMillisProvider = { nowMillis },
+            timeZoneProvider = { utc },
+        )
+
+        // Create via dialog: Mon/Wed/Fri at 8:00 AM and 6:00 PM
+        viewModel.openCreateHabitDialog()
+        viewModel.onDialogTitleChange("Vitamins")
+        viewModel.onDialogIntervalUnitChange(IntervalUnit.PRESCHEDULED)
+        viewModel.onDialogScheduledDaysChange(
+            setOf(
+                kotlinx.datetime.DayOfWeek.MONDAY,
+                kotlinx.datetime.DayOfWeek.WEDNESDAY,
+                kotlinx.datetime.DayOfWeek.FRIDAY,
+            ),
+        )
+        viewModel.onDialogScheduledTimesChange(
+            listOf(
+                kotlinx.datetime.LocalTime(8, 0),
+                kotlinx.datetime.LocalTime(18, 0),
+            ),
+        )
+        viewModel.saveHabitFromDialog()
+
+        assertNull(viewModel.uiState.value.editorDialog)
+        val created = viewModel.uiState.value.habits.single()
+        assertEquals("Vitamins", created.title)
+        assertEquals(IntervalUnit.PRESCHEDULED, created.intervalUnit)
+        assertEquals("Due now", created.dueStatusBadge)
+        assertFalse(created.isCompletedToday)
+
+        // Complete 8:00 AM slot at 08:05 -> advances to 6:00 PM same day
+        nowMillis = utcMillis(2026, 6, 15, 8, 5)
+        viewModel.toggleHabitCompleted(created.id)
+        val afterMorning = viewModel.uiState.value.habits.single()
+        assertTrue(afterMorning.isCompletedToday)
+        assertEquals(1, afterMorning.completedCount)
+        assertEquals("Due at 6:00 PM", afterMorning.dueStatusBadge)
+        assertEquals(HabitViewModel.COMPLETION_MESSAGE, afterMorning.completionMessage)
+        assertEquals(utcMillis(2026, 6, 15, 18, 0), repository.getHabitById(created.id)?.nextDueTimestamp)
+
+        // Advance to Monday 18:00 -> becomes due again
+        nowMillis = utcMillis(2026, 6, 15, 18, 0)
+        viewModel.refreshForCurrentDate()
+        val atEvening = viewModel.uiState.value.habits.single()
+        assertFalse(atEvening.isCompletedToday)
+        assertEquals("Due now", atEvening.dueStatusBadge)
+        assertEquals("", atEvening.completionMessage)
+
+        // Complete 6:00 PM slot -> advances to Wednesday 8:00 AM
+        nowMillis = utcMillis(2026, 6, 15, 18, 5)
+        viewModel.toggleHabitCompleted(created.id)
+        val afterEvening = viewModel.uiState.value.habits.single()
+        assertTrue(afterEvening.isCompletedToday)
+        assertEquals(2, afterEvening.completedCount)
+        assertEquals("Next: Wed at 8:00 AM", afterEvening.dueStatusBadge)
+        assertEquals(utcMillis(2026, 6, 17, 8, 0), repository.getHabitById(created.id)?.nextDueTimestamp)
+    }
+
+    @Test
+    fun prescheduledDialogValidation_requiresAtLeastOneDayAndOneTime() {
+        val viewModel = HabitViewModel(
+            repository = InMemoryHabitRepository(),
+            currentTimeMillisProvider = { utcMillis(2026, 6, 15, 9, 0) },
+            timeZoneProvider = { utc },
+        )
+
+        viewModel.openCreateHabitDialog()
+        viewModel.onDialogTitleChange("Stretch")
+        viewModel.onDialogIntervalUnitChange(IntervalUnit.PRESCHEDULED)
+        viewModel.onDialogScheduledDaysChange(emptySet())
+        viewModel.saveHabitFromDialog()
+        assertTrue(viewModel.uiState.value.editorDialog!!.showScheduleError)
+        assertTrue(viewModel.uiState.value.habits.isEmpty())
+
+        viewModel.onDialogScheduledDaysChange(setOf(kotlinx.datetime.DayOfWeek.MONDAY))
+        viewModel.onDialogScheduledTimesChange(emptyList())
+        viewModel.saveHabitFromDialog()
+        assertTrue(viewModel.uiState.value.editorDialog!!.showScheduleError)
+        assertTrue(viewModel.uiState.value.habits.isEmpty())
+
+        viewModel.onDialogAddScheduledTime(kotlinx.datetime.LocalTime(9, 0))
+        viewModel.saveHabitFromDialog()
+        assertNull(viewModel.uiState.value.editorDialog)
+        assertEquals(1, viewModel.uiState.value.habits.size)
+    }
 }

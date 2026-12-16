@@ -61,23 +61,43 @@ class HabitDaoTest {
             completedCount = 1,
             updatedAt = 2_000L,
         )
+        val prescheduled = HabitEntity(
+            title = "Vitamins",
+            intervalValue = 1,
+            intervalUnit = IntervalUnit.PRESCHEDULED,
+            scheduledDays = setOf(
+                kotlinx.datetime.DayOfWeek.MONDAY,
+                kotlinx.datetime.DayOfWeek.WEDNESDAY,
+                kotlinx.datetime.DayOfWeek.FRIDAY,
+            ),
+            scheduledTimes = listOf(
+                kotlinx.datetime.LocalTime(8, 0),
+                kotlinx.datetime.LocalTime(18, 0),
+            ),
+            lastCompletedEpochDay = null,
+            lastCompletedTimestamp = null,
+            nextDueTimestamp = 3_000L,
+            completedCount = 0,
+            updatedAt = 2_500L,
+        )
 
         habitDao.upsert(walk)
         habitDao.upsert(hydrate)
+        habitDao.upsert(prescheduled)
 
-        assertEquals(listOf(hydrate, walk), habitDao.getActiveHabits())
-        assertEquals(listOf(hydrate, walk), habitDao.observeActiveHabits().first())
+        assertEquals(listOf(prescheduled, hydrate, walk), habitDao.getActiveHabits())
+        assertEquals(listOf(prescheduled, hydrate, walk), habitDao.observeActiveHabits().first())
 
         val deletedWalk = walk.copy(isDeleted = true, updatedAt = 3_000L)
         habitDao.upsert(deletedWalk)
 
-        assertEquals(listOf(hydrate), habitDao.getActiveHabits())
+        assertEquals(listOf(prescheduled, hydrate), habitDao.getActiveHabits())
         assertTrue(habitDao.getById(walk.id)!!.isDeleted)
 
         val restoredWalk = deletedWalk.copy(isDeleted = false, updatedAt = 4_000L)
         habitDao.upsert(restoredWalk)
 
-        assertEquals(listOf(restoredWalk, hydrate), habitDao.getActiveHabits())
+        assertEquals(listOf(restoredWalk, prescheduled, hydrate), habitDao.getActiveHabits())
         assertFalse(habitDao.getById(walk.id)!!.isDeleted)
     }
 }

@@ -2,6 +2,8 @@ package com.TeckFirst.TeckFirstHabitHelper
 
 import com.TeckFirst.TeckFirstHabitHelper.domain.Habit
 import com.TeckFirst.TeckFirstHabitHelper.domain.IntervalUnit
+import kotlinx.datetime.DayOfWeek
+import kotlinx.datetime.LocalTime
 
 data class HabitItemUiState(
     val id: String,
@@ -10,6 +12,8 @@ data class HabitItemUiState(
     val completedCount: Int,
     val intervalValue: Int = Habit.DEFAULT_INTERVAL_VALUE,
     val intervalUnit: IntervalUnit = Habit.DEFAULT_INTERVAL_UNIT,
+    val scheduledDays: Set<DayOfWeek> = emptySet(),
+    val scheduledTimes: List<LocalTime> = emptyList(),
     val intervalLabel: String = "Daily",
     val dueStatusBadge: String = "Due now",
     val nextDueTimestamp: Long? = null,
@@ -21,8 +25,11 @@ data class HabitEditorDialogState(
     val draftTitle: String = "",
     val intervalValueInput: String = Habit.DEFAULT_INTERVAL_VALUE.toString(),
     val intervalUnit: IntervalUnit = Habit.DEFAULT_INTERVAL_UNIT,
+    val scheduledDays: Set<DayOfWeek> = Habit.DEFAULT_SCHEDULED_DAYS,
+    val scheduledTimes: List<LocalTime> = Habit.DEFAULT_SCHEDULED_TIMES,
     val showTitleError: Boolean = false,
     val showIntervalError: Boolean = false,
+    val showScheduleError: Boolean = false,
 ) {
     val isEditing: Boolean get() = habitId != null
 }

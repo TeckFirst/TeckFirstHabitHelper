@@ -3,8 +3,10 @@ package com.TeckFirst.TeckFirstHabitHelper
 import com.TeckFirst.TeckFirstHabitHelper.domain.Habit
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitScheduler
 import com.TeckFirst.TeckFirstHabitHelper.domain.IntervalUnit
+import kotlinx.datetime.DayOfWeek
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.LocalTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.atStartOfDayIn
 import kotlinx.datetime.toInstant
@@ -194,5 +196,168 @@ class HabitSchedulerTest {
         assertEquals("Every 1 hour", HabitScheduler.formatIntervalLabel(1, IntervalUnit.HOURS))
         assertEquals("Every 7 hours", HabitScheduler.formatIntervalLabel(7, IntervalUnit.HOURS))
         assertEquals("Unscheduled", HabitScheduler.formatIntervalLabel(1, IntervalUnit.UNSCHEDULED))
+        assertEquals(
+            "Mon, Wed, Fri • 8:00 AM, 6:00 PM",
+            HabitScheduler.formatIntervalLabel(
+                intervalValue = 1,
+                intervalUnit = IntervalUnit.PRESCHEDULED,
+                scheduledDays = setOf(DayOfWeek.MONDAY, DayOfWeek.WEDNESDAY, DayOfWeek.FRIDAY),
+                scheduledTimes = listOf(LocalTime(8, 0), LocalTime(18, 0)),
+            ),
+        )
+        assertEquals(
+            "Daily • 8:00 AM, 6:00 PM",
+            HabitScheduler.formatIntervalLabel(
+                intervalValue = 1,
+                intervalUnit = IntervalUnit.PRESCHEDULED,
+                scheduledDays = DayOfWeek.entries.toSet(),
+                scheduledTimes = listOf(LocalTime(18, 0), LocalTime(8, 0)),
+            ),
+        )
+    }
+
+    // --- V0.5 Prescheduled Windows Tests ---
+
+    @Test
+    fun prescheduled_multipleTimesSameDay_checkingOff8AmAdvancesTo6PmSameDay() {
+        val mwf = setOf(DayOfWeek.MONDAY, DayOfWeek.WEDNESDAY, DayOfWeek.FRIDAY)
+        val times = listOf(LocalTime(8, 0), LocalTime(18, 0))
+
+        // Monday, June 15, 2026 at 08:05 UTC -> checking off 8:00 AM advances to 6:00 PM same day
+        val mon800 = LocalDateTime(2026, 6, 15, 8, 0).toInstant(utc).toEpochMilliseconds()
+        val mon805 = LocalDateTime(2026, 6, 15, 8, 5).toInstant(utc).toEpochMilliseconds()
+        val mon1800 = LocalDateTime(2026, 6, 15, 18, 0).toInstant(utc).toEpochMilliseconds()
+
+        val nextDue = HabitScheduler.calculateNextDueAfterCompletion(
+            completedAtMillis = mon805,
+            intervalValue = 1,
+            intervalUnit = IntervalUnit.PRESCHEDULED,
+            timeZone = utc,
+            scheduledDays = mwf,
+            scheduledTimes = times,
+            currentDueTimestamp = mon800,
+        )
+        assertEquals(mon1800, nextDue)
+
+        val completedHabit = Habit(
+            id = "presched-1",
+            title = "Take Vitamins",
+            intervalUnit = IntervalUnit.PRESCHEDULED,
+            scheduledDays = mwf,
+            scheduledTimes = times,
+            lastCompletedEpochDay = LocalDate(2026, 6, 15).toEpochDays(),
+            lastCompletedTimestamp = mon805,
+            nextDueTimestamp = nextDue,
+            completedCount = 1,
+            updatedAt = mon805,
+        )
+
+        // At 08:05 -> current window is completed, badge shows "Due at 6:00 PM"
+        assertTrue(HabitScheduler.isCompletedForCurrentCycle(completedHabit, mon805, utc))
+        assertEquals("Due at 6:00 PM", HabitScheduler.formatDueStatusBadge(completedHabit, mon805, utc))
+
+        // At 18:00 -> 6:00 PM slot is now due!
+        assertFalse(HabitScheduler.isCompletedForCurrentCycle(completedHabit, mon1800, utc))
+        assertEquals("Due now", HabitScheduler.formatDueStatusBadge(completedHabit, mon1800, utc))
+
+        // Checking off 6:00 PM slot on Monday advances to Wednesday at 8:00 AM
+        val mon1805 = LocalDateTime(2026, 6, 15, 18, 5).toInstant(utc).toEpochMilliseconds()
+        val wed800 = LocalDateTime(2026, 6, 17, 8, 0).toInstant(utc).toEpochMilliseconds()
+        val nextAfterEvening = HabitScheduler.calculateNextDueAfterCompletion(
+            completedAtMillis = mon1805,
+            intervalValue = 1,
+            intervalUnit = IntervalUnit.PRESCHEDULED,
+            timeZone = utc,
+            scheduledDays = mwf,
+            scheduledTimes = times,
+            currentDueTimestamp = mon1800,
+        )
+        assertEquals(wed800, nextAfterEvening)
+
+        val afterEveningHabit = completedHabit.copy(
+            lastCompletedTimestamp = mon1805,
+            nextDueTimestamp = nextAfterEvening,
+            completedCount = 2,
+        )
+        assertTrue(HabitScheduler.isCompletedForCurrentCycle(afterEveningHabit, mon1805, utc))
+        assertEquals("Next: Wed at 8:00 AM", HabitScheduler.formatDueStatusBadge(afterEveningHabit, mon1805, utc))
+    }
+
+    @Test
+    fun prescheduled_endOfWeekRollover_checkingOffFridaysFinalSlotRollsOverToMondaysEarliestSlot() {
+        val mwf = setOf(DayOfWeek.MONDAY, DayOfWeek.WEDNESDAY, DayOfWeek.FRIDAY)
+        val times = listOf(LocalTime(18, 0), LocalTime(8, 0)) // unsorted input handled cleanly
+
+        // Friday, June 19, 2026 at 18:00 UTC -> final slot of the week
+        val fri1800 = LocalDateTime(2026, 6, 19, 18, 0).toInstant(utc).toEpochMilliseconds()
+        val fri1810 = LocalDateTime(2026, 6, 19, 18, 10).toInstant(utc).toEpochMilliseconds()
+        // Rolls over Sat & Sun -> Monday, June 22, 2026 at 08:00 UTC
+        val nextMon800 = LocalDateTime(2026, 6, 22, 8, 0).toInstant(utc).toEpochMilliseconds()
+
+        val nextDue = HabitScheduler.calculateNextDueAfterCompletion(
+            completedAtMillis = fri1810,
+            intervalValue = 1,
+            intervalUnit = IntervalUnit.PRESCHEDULED,
+            timeZone = utc,
+            scheduledDays = mwf,
+            scheduledTimes = times,
+            currentDueTimestamp = fri1800,
+        )
+        assertEquals(nextMon800, nextDue)
+
+        val habit = Habit(
+            id = "presched-friday",
+            title = "Evening Review",
+            intervalUnit = IntervalUnit.PRESCHEDULED,
+            scheduledDays = mwf,
+            scheduledTimes = times,
+            lastCompletedEpochDay = LocalDate(2026, 6, 19).toEpochDays(),
+            lastCompletedTimestamp = fri1810,
+            nextDueTimestamp = nextDue,
+            completedCount = 5,
+            updatedAt = fri1810,
+        )
+
+        assertTrue(HabitScheduler.isCompletedForCurrentCycle(habit, fri1810, utc))
+        assertEquals("Next: Mon at 8:00 AM", HabitScheduler.formatDueStatusBadge(habit, fri1810, utc))
+
+        // On Sunday evening -> still completed, still "Next: Mon at 8:00 AM"
+        val sun2000 = LocalDateTime(2026, 6, 21, 20, 0).toInstant(utc).toEpochMilliseconds()
+        assertTrue(HabitScheduler.isCompletedForCurrentCycle(habit, sun2000, utc))
+        assertEquals("Next: Mon at 8:00 AM", HabitScheduler.formatDueStatusBadge(habit, sun2000, utc))
+
+        // On Monday 08:00 -> becomes Due now!
+        assertFalse(HabitScheduler.isCompletedForCurrentCycle(habit, nextMon800, utc))
+        assertEquals("Due now", HabitScheduler.formatDueStatusBadge(habit, nextMon800, utc))
+    }
+
+    @Test
+    fun prescheduled_checkingOffSlightlyEarly_advancesPastCurrentSlot() {
+        val mwf = setOf(DayOfWeek.MONDAY, DayOfWeek.WEDNESDAY, DayOfWeek.FRIDAY)
+        val times = listOf(LocalTime(8, 0), LocalTime(18, 0))
+
+        val mon745 = LocalDateTime(2026, 6, 15, 7, 45).toInstant(utc).toEpochMilliseconds()
+        val mon800 = LocalDateTime(2026, 6, 15, 8, 0).toInstant(utc).toEpochMilliseconds()
+        val mon1800 = LocalDateTime(2026, 6, 15, 18, 0).toInstant(utc).toEpochMilliseconds()
+
+        val nextDue = HabitScheduler.calculateNextDueAfterCompletion(
+            completedAtMillis = mon745,
+            intervalValue = 1,
+            intervalUnit = IntervalUnit.PRESCHEDULED,
+            timeZone = utc,
+            scheduledDays = mwf,
+            scheduledTimes = times,
+            currentDueTimestamp = mon800,
+        )
+        assertEquals(mon1800, nextDue)
+    }
+
+    @Test
+    fun formatLocalTime_formats12HourClockCorrectly() {
+        assertEquals("12:00 AM", HabitScheduler.formatLocalTime(LocalTime(0, 0)))
+        assertEquals("8:00 AM", HabitScheduler.formatLocalTime(LocalTime(8, 0)))
+        assertEquals("12:00 PM", HabitScheduler.formatLocalTime(LocalTime(12, 0)))
+        assertEquals("1:05 PM", HabitScheduler.formatLocalTime(LocalTime(13, 5)))
+        assertEquals("6:00 PM", HabitScheduler.formatLocalTime(LocalTime(18, 0)))
     }
 }
