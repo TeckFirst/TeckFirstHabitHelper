@@ -1,9 +1,15 @@
 package com.TeckFirst.TeckFirstHabitHelper
 
 import com.TeckFirst.TeckFirstHabitHelper.domain.Habit
+import com.TeckFirst.TeckFirstHabitHelper.domain.HabitScheduler
 import com.TeckFirst.TeckFirstHabitHelper.domain.InMemoryHabitRepository
-import com.TeckFirst.TeckFirstHabitHelper.domain.sortedForDay
+import com.TeckFirst.TeckFirstHabitHelper.domain.IntervalUnit
 import kotlinx.coroutines.test.runTest
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.atStartOfDayIn
+import kotlinx.datetime.toInstant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -12,20 +18,31 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
-import java.time.LocalDate
 import java.util.UUID
+import kotlin.time.ExperimentalTime
 
+@OptIn(ExperimentalTime::class)
 class HabitViewModelTest {
 
     @get:Rule
     val mainDispatcherRule = MainDispatcherRule()
 
+    private val utc = TimeZone.UTC
+
+    private fun utcMillis(
+        year: Int,
+        month: Int,
+        day: Int,
+        hour: Int = 9,
+        minute: Int = 0,
+    ): Long = LocalDateTime(year, month, day, hour, minute).toInstant(utc).toEpochMilliseconds()
+
     @Test
     fun initialState_whenNoHabitsExist_isEmpty() {
         val viewModel = HabitViewModel(
             repository = InMemoryHabitRepository(),
-            currentDateProvider = { LocalDate.of(2026, 6, 15) },
-            currentTimeMillisProvider = { 1_000L },
+            currentTimeMillisProvider = { utcMillis(2026, 6, 15, 9, 0) },
+            timeZoneProvider = { utc },
         )
 
         val state = viewModel.uiState.value
@@ -39,7 +56,7 @@ class HabitViewModelTest {
     }
 
     @Test
-    fun creatingMultipleHabits_assignsUniqueUuidsAndExcludesDeletedRecords() = runTest {
+    fun creatingMultipleHabits_assignsUniqueUuidsNextDueAndExcludesDeletedRecords() = runTest {
         val deletedHabit = Habit(
             id = UUID.randomUUID().toString(),
             title = "Archived Habit",
@@ -48,19 +65,19 @@ class HabitViewModelTest {
             isDeleted = true,
         )
         val repository = InMemoryHabitRepository(initialHabits = listOf(deletedHabit))
-        var nowMillis = 1_000L
+        var nowMillis = utcMillis(2026, 6, 15, 9, 0)
 
         val viewModel = HabitViewModel(
             repository = repository,
-            currentDateProvider = { LocalDate.of(2026, 6, 15) },
             currentTimeMillisProvider = { nowMillis },
+            timeZoneProvider = { utc },
         )
 
-        nowMillis = 2_000L
+        nowMillis = utcMillis(2026, 6, 15, 9, 1)
         viewModel.createHabit("  Daily Walk  ")
-        nowMillis = 3_000L
-        viewModel.createHabit("Read 20 Minutes")
-        nowMillis = 4_000L
+        nowMillis = utcMillis(2026, 6, 15, 9, 2)
+        viewModel.createHabit("Hydrate", intervalValue = 7, intervalUnit = IntervalUnit.HOURS)
+        nowMillis = utcMillis(2026, 6, 15, 9, 3)
         viewModel.createHabit("   ") // blank input safely ignored
 
         val activeHabits = repository.getActiveHabits()
@@ -74,103 +91,120 @@ class HabitViewModelTest {
             assertEquals(id, UUID.fromString(id).toString())
         }
 
-        val uiTitles = viewModel.uiState.value.habits.map { it.title }
-        assertEquals(listOf("Daily Walk", "Read 20 Minutes"), uiTitles)
+        val hydrate = activeHabits.first { it.title == "Hydrate" }
+        assertEquals(7, hydrate.intervalValue)
+        assertEquals(IntervalUnit.HOURS, hydrate.intervalUnit)
+        assertEquals(utcMillis(2026, 6, 15, 9, 2), hydrate.nextDueTimestamp)
+
+        val uiItems = viewModel.uiState.value.habits
+        assertEquals(listOf("Daily Walk", "Hydrate"), uiItems.map { it.title })
+        assertTrue(uiItems.all { it.dueStatusBadge == "Due now" })
         assertFalse(viewModel.uiState.value.isEmpty)
     }
 
     @Test
-    fun editingHabitTitle_updatesTitleAndAdvancesUpdatedAtWithoutResettingCompletedCount() = runTest {
-        val today = LocalDate.of(2026, 6, 15)
-        var nowMillis = 1_000L
+    fun editingHabitTitleAndInterval_advancesUpdatedAtWithoutResettingCompletedCount() = runTest {
+        var nowMillis = utcMillis(2026, 6, 15, 10, 0) // Monday 10:00
         val repository = InMemoryHabitRepository()
 
         val viewModel = HabitViewModel(
             repository = repository,
-            currentDateProvider = { today },
             currentTimeMillisProvider = { nowMillis },
+            timeZoneProvider = { utc },
         )
 
         viewModel.createHabit("Daily Walk")
         val habitId = viewModel.uiState.value.habits.single().id
 
-        nowMillis = 2_000L
+        nowMillis = utcMillis(2026, 6, 15, 11, 0) // Monday 11:00
         viewModel.toggleHabitCompleted(habitId)
         val beforeEdit = repository.getHabitById(habitId)!!
         assertEquals(1, beforeEdit.completedCount)
-        assertEquals(today.toEpochDay(), beforeEdit.lastCompletedEpochDay)
-        assertEquals(2_000L, beforeEdit.updatedAt)
+        assertEquals(nowMillis, beforeEdit.lastCompletedTimestamp)
+        assertEquals(nowMillis, beforeEdit.updatedAt)
 
-        // Edit via dialog workflow
-        nowMillis = 5_000L
+        // Edit via dialog workflow: change title and interval to every 3 days
+        nowMillis = utcMillis(2026, 6, 15, 12, 0)
         viewModel.openEditHabitDialog(habitId)
         assertTrue(viewModel.uiState.value.editorDialog?.isEditing == true)
         assertEquals("Daily Walk", viewModel.uiState.value.editorDialog?.draftTitle)
+        assertEquals("1", viewModel.uiState.value.editorDialog?.intervalValueInput)
+        assertEquals(IntervalUnit.DAYS, viewModel.uiState.value.editorDialog?.intervalUnit)
 
-        viewModel.onDialogTitleChange("  Evening Run  ")
+        viewModel.onDialogTitleChange("  Strength Session  ")
+        viewModel.onDialogIntervalValueChange("3")
+        viewModel.onDialogIntervalUnitChange(IntervalUnit.DAYS)
         viewModel.saveHabitFromDialog()
 
         assertNull(viewModel.uiState.value.editorDialog)
 
         val afterEdit = repository.getHabitById(habitId)!!
-        assertEquals("Evening Run", afterEdit.title)
+        val expectedThursdayDue = LocalDate(2026, 6, 18).atStartOfDayIn(utc).toEpochMilliseconds()
+        assertEquals("Strength Session", afterEdit.title)
+        assertEquals(3, afterEdit.intervalValue)
+        assertEquals(IntervalUnit.DAYS, afterEdit.intervalUnit)
         assertEquals(1, afterEdit.completedCount)
-        assertEquals(today.toEpochDay(), afterEdit.lastCompletedEpochDay)
+        assertEquals(expectedThursdayDue, afterEdit.nextDueTimestamp)
         assertTrue(afterEdit.updatedAt > beforeEdit.updatedAt)
-        assertEquals(5_000L, afterEdit.updatedAt)
 
         val uiItem = viewModel.uiState.value.habits.single()
-        assertEquals("Evening Run", uiItem.title)
+        assertEquals("Strength Session", uiItem.title)
+        assertEquals("Every 3 days", uiItem.intervalLabel)
+        assertEquals("Next due Thursday", uiItem.dueStatusBadge)
         assertTrue(uiItem.isCompletedToday)
         assertEquals(1, uiItem.completedCount)
     }
 
     @Test
-    fun savingBlankTitleInDialog_showsValidationErrorAndPreservesHabit() {
+    fun savingInvalidTitleOrIntervalInDialog_showsValidationErrorAndPreservesState() {
         val repository = InMemoryHabitRepository()
         val viewModel = HabitViewModel(
             repository = repository,
-            currentDateProvider = { LocalDate.of(2026, 6, 15) },
-            currentTimeMillisProvider = { 1_000L },
+            currentTimeMillisProvider = { utcMillis(2026, 6, 15, 9, 0) },
+            timeZoneProvider = { utc },
         )
 
         viewModel.openCreateHabitDialog()
         viewModel.onDialogTitleChange("   ")
         viewModel.saveHabitFromDialog()
-
-        val dialog = viewModel.uiState.value.editorDialog
-        assertNotNull(dialog)
-        assertTrue(dialog!!.showValidationError)
-        assertTrue(viewModel.uiState.value.habits.isEmpty())
+        assertTrue(viewModel.uiState.value.editorDialog!!.showTitleError)
 
         viewModel.onDialogTitleChange("Drink Water")
-        assertFalse(viewModel.uiState.value.editorDialog!!.showValidationError)
+        viewModel.onDialogIntervalValueChange("0")
+        viewModel.saveHabitFromDialog()
+        assertFalse(viewModel.uiState.value.editorDialog!!.showTitleError)
+        assertTrue(viewModel.uiState.value.editorDialog!!.showIntervalError)
+        assertTrue(viewModel.uiState.value.habits.isEmpty())
+
+        viewModel.onDialogIntervalValueChange("4")
+        viewModel.onDialogIntervalUnitChange(IntervalUnit.HOURS)
         viewModel.saveHabitFromDialog()
 
         assertNull(viewModel.uiState.value.editorDialog)
-        assertEquals(listOf("Drink Water"), viewModel.uiState.value.habits.map { it.title })
+        val created = viewModel.uiState.value.habits.single()
+        assertEquals("Drink Water", created.title)
+        assertEquals("Every 4 hours", created.intervalLabel)
     }
 
     @Test
     fun softDeletingHabit_setsIsDeletedAndUpdatedAt_andUndoRestoresHabit() = runTest {
-        val today = LocalDate.of(2026, 6, 15)
-        var nowMillis = 1_000L
+        var nowMillis = utcMillis(2026, 6, 15, 9, 0)
         val repository = InMemoryHabitRepository()
 
         val viewModel = HabitViewModel(
             repository = repository,
-            currentDateProvider = { today },
             currentTimeMillisProvider = { nowMillis },
+            timeZoneProvider = { utc },
         )
 
         viewModel.createHabit("Daily Walk")
         val habitId = viewModel.uiState.value.habits.single().id
 
-        nowMillis = 2_000L
+        nowMillis = utcMillis(2026, 6, 15, 10, 0)
         viewModel.toggleHabitCompleted(habitId)
 
         // Soft-delete
-        nowMillis = 3_000L
+        nowMillis = utcMillis(2026, 6, 15, 11, 0)
         viewModel.deleteHabit(habitId)
 
         assertTrue(viewModel.uiState.value.habits.isEmpty())
@@ -180,11 +214,11 @@ class HabitViewModelTest {
 
         val deletedRecord = repository.getHabitById(habitId)!!
         assertTrue(deletedRecord.isDeleted)
-        assertEquals(3_000L, deletedRecord.updatedAt)
+        assertEquals(nowMillis, deletedRecord.updatedAt)
         assertTrue(repository.getActiveHabits().isEmpty())
 
         // Snackbar Undo restores isDeleted = false and advances updatedAt
-        nowMillis = 4_000L
+        nowMillis = utcMillis(2026, 6, 15, 11, 1)
         viewModel.undoDeleteHabit()
 
         assertNull(viewModel.uiState.value.pendingUndoDelete)
@@ -192,9 +226,8 @@ class HabitViewModelTest {
 
         val restoredRecord = repository.getHabitById(habitId)!!
         assertFalse(restoredRecord.isDeleted)
-        assertEquals(4_000L, restoredRecord.updatedAt)
+        assertEquals(nowMillis, restoredRecord.updatedAt)
         assertEquals(1, restoredRecord.completedCount)
-        assertEquals(today.toEpochDay(), restoredRecord.lastCompletedEpochDay)
 
         val restoredUi = viewModel.uiState.value.habits.single()
         assertEquals("Daily Walk", restoredUi.title)
@@ -203,31 +236,66 @@ class HabitViewModelTest {
     }
 
     @Test
-    fun sortingLogic_placesAllUncompletedHabitsAboveCompletedHabitsForToday() {
-        val today = LocalDate.of(2026, 6, 15)
-        val todayEpochDay = today.toEpochDay()
-        val yesterdayEpochDay = today.minusDays(1).toEpochDay()
+    fun sortingLogic_placesAllDueHabitsAboveCompletedHabits() {
+        val nowMillis = utcMillis(2026, 6, 15, 12, 0)
+        val todayEpochDay = LocalDate(2026, 6, 15).toEpochDays().toLong()
+        val tomorrowStart = LocalDate(2026, 6, 16).atStartOfDayIn(utc).toEpochMilliseconds()
+        val yesterdayEpochDay = LocalDate(2026, 6, 14).toEpochDays().toLong()
 
         val habits = listOf(
-            Habit(id = "1", title = "Alpha Done", lastCompletedEpochDay = todayEpochDay, completedCount = 3, updatedAt = 100L),
-            Habit(id = "2", title = "Zeta Remaining", lastCompletedEpochDay = yesterdayEpochDay, completedCount = 2, updatedAt = 200L),
-            Habit(id = "3", title = "Beta Done", lastCompletedEpochDay = todayEpochDay, completedCount = 1, updatedAt = 300L),
-            Habit(id = "4", title = "Mid Remaining", lastCompletedEpochDay = null, completedCount = 0, updatedAt = 400L),
-            Habit(id = "5", title = "Deleted Remaining", lastCompletedEpochDay = null, completedCount = 0, updatedAt = 500L, isDeleted = true),
+            Habit(
+                id = "1",
+                title = "Alpha Done",
+                lastCompletedEpochDay = todayEpochDay,
+                lastCompletedTimestamp = utcMillis(2026, 6, 15, 8, 0),
+                nextDueTimestamp = tomorrowStart,
+                completedCount = 3,
+                updatedAt = 100L,
+            ),
+            Habit(
+                id = "2",
+                title = "Zeta Remaining",
+                lastCompletedEpochDay = yesterdayEpochDay,
+                completedCount = 2,
+                updatedAt = 200L,
+            ),
+            Habit(
+                id = "3",
+                title = "Beta Done",
+                lastCompletedEpochDay = todayEpochDay,
+                lastCompletedTimestamp = utcMillis(2026, 6, 15, 9, 0),
+                nextDueTimestamp = tomorrowStart,
+                completedCount = 1,
+                updatedAt = 300L,
+            ),
+            Habit(
+                id = "4",
+                title = "Mid Remaining",
+                lastCompletedEpochDay = null,
+                completedCount = 0,
+                updatedAt = 400L,
+            ),
+            Habit(
+                id = "5",
+                title = "Deleted Remaining",
+                lastCompletedEpochDay = null,
+                completedCount = 0,
+                updatedAt = 500L,
+                isDeleted = true,
+            ),
         )
 
-        val sorted = habits.sortedForDay(todayEpochDay)
+        val sorted = HabitScheduler.sortedForTime(habits, nowMillis, utc)
         assertEquals(
             listOf("Mid Remaining", "Zeta Remaining", "Alpha Done", "Beta Done"),
             sorted.map { it.title },
         )
 
-        // Verify ViewModel exposes the same ordering and separated sections
         val repository = InMemoryHabitRepository(initialHabits = habits)
         val viewModel = HabitViewModel(
             repository = repository,
-            currentDateProvider = { today },
-            currentTimeMillisProvider = { 1_000L },
+            currentTimeMillisProvider = { nowMillis },
+            timeZoneProvider = { utc },
         )
 
         val state = viewModel.uiState.value
@@ -242,62 +310,72 @@ class HabitViewModelTest {
     }
 
     @Test
-    fun toggleCompletedAndDayRollover_workIndependentlyAcrossMultipleHabits() = runTest {
-        var currentDate = LocalDate.of(2026, 6, 15)
-        var nowMillis = 1_000L
+    fun hourlyAndMultiDayRollovers_updateStatusBadgesAndCompletionMessages() = runTest {
+        var nowMillis = utcMillis(2026, 6, 15, 20, 0) // Monday 20:00
         val repository = InMemoryHabitRepository()
 
         val viewModel = HabitViewModel(
             repository = repository,
-            currentDateProvider = { currentDate },
             currentTimeMillisProvider = { nowMillis },
+            timeZoneProvider = { utc },
         )
 
-        viewModel.createHabit("Daily Walk")
-        viewModel.createHabit("Meditate")
-        val walkId = viewModel.uiState.value.habits.first { it.title == "Daily Walk" }.id
-        val meditateId = viewModel.uiState.value.habits.first { it.title == "Meditate" }.id
+        viewModel.createHabit("Hydrate", intervalValue = 7, intervalUnit = IntervalUnit.HOURS)
+        viewModel.createHabit("Workout", intervalValue = 3, intervalUnit = IntervalUnit.DAYS)
+        val hydrateId = viewModel.uiState.value.habits.first { it.title == "Hydrate" }.id
+        val workoutId = viewModel.uiState.value.habits.first { it.title == "Workout" }.id
 
-        // Complete Daily Walk only
-        nowMillis = 2_000L
-        viewModel.toggleHabitCompleted(walkId)
-        assertEquals(listOf("Meditate"), viewModel.uiState.value.remainingToday.map { it.title })
-        assertEquals(listOf("Daily Walk"), viewModel.uiState.value.completedToday.map { it.title })
-        assertEquals(1, viewModel.uiState.value.habits.first { it.id == walkId }.completedCount)
-        assertEquals(0, viewModel.uiState.value.habits.first { it.id == meditateId }.completedCount)
+        // Complete both on Monday 20:00
+        viewModel.toggleHabitCompleted(hydrateId)
+        viewModel.toggleHabitCompleted(workoutId)
 
-        // Toggle Daily Walk off on the same day -> decrements back to 0 (never negative)
-        nowMillis = 3_000L
-        viewModel.toggleHabitCompleted(walkId)
-        assertEquals(0, viewModel.uiState.value.habits.first { it.id == walkId }.completedCount)
-        assertNull(repository.getHabitById(walkId)?.lastCompletedEpochDay)
+        val hydrateCompleted = viewModel.uiState.value.habits.first { it.id == hydrateId }
+        val workoutCompleted = viewModel.uiState.value.habits.first { it.id == workoutId }
+        assertTrue(hydrateCompleted.isCompletedToday)
+        assertEquals("Due in 7 hours", hydrateCompleted.dueStatusBadge)
+        assertEquals(HabitViewModel.COMPLETION_MESSAGE, hydrateCompleted.completionMessage)
+        assertTrue(workoutCompleted.isCompletedToday)
+        assertEquals("Next due Thursday", workoutCompleted.dueStatusBadge)
+        assertEquals(HabitViewModel.COMPLETION_MESSAGE, workoutCompleted.completionMessage)
 
-        // Complete both on Day 1, then advance clock to Day 2
-        nowMillis = 4_000L
-        viewModel.toggleHabitCompleted(walkId)
-        viewModel.toggleHabitCompleted(meditateId)
-        assertEquals(2, viewModel.uiState.value.completedToday.size)
-
-        currentDate = currentDate.plusDays(1)
+        // Advance to Tuesday 03:00 -> Hydrate (7h) becomes Due now, Workout (3d) stays completed until Thursday
+        nowMillis = utcMillis(2026, 6, 16, 3, 0)
         viewModel.refreshForCurrentDate()
 
-        val nextDayState = viewModel.uiState.value
-        assertEquals(2, nextDayState.remainingToday.size)
-        assertTrue(nextDayState.completedToday.isEmpty())
-        assertEquals(1, nextDayState.habits.first { it.id == walkId }.completedCount)
-        assertEquals(1, nextDayState.habits.first { it.id == meditateId }.completedCount)
+        val hydrateAt3am = viewModel.uiState.value.habits.first { it.id == hydrateId }
+        val workoutAt3am = viewModel.uiState.value.habits.first { it.id == workoutId }
+        assertFalse(hydrateAt3am.isCompletedToday)
+        assertEquals("Due now", hydrateAt3am.dueStatusBadge)
+        assertEquals("", hydrateAt3am.completionMessage)
+        assertEquals(1, hydrateAt3am.completedCount)
+
+        assertTrue(workoutAt3am.isCompletedToday)
+        assertEquals("Next due Thursday", workoutAt3am.dueStatusBadge)
+        assertEquals(HabitViewModel.COMPLETION_MESSAGE, workoutAt3am.completionMessage)
+
+        // Advance to Thursday 00:00 -> Workout becomes Due now while preserving completedCount
+        nowMillis = utcMillis(2026, 6, 18, 0, 0)
+        viewModel.refreshForCurrentDate()
+
+        val workoutOnThursday = viewModel.uiState.value.habits.first { it.id == workoutId }
+        assertFalse(workoutOnThursday.isCompletedToday)
+        assertEquals("Due now", workoutOnThursday.dueStatusBadge)
+        assertEquals("", workoutOnThursday.completionMessage)
+        assertEquals(1, workoutOnThursday.completedCount)
     }
 
     @Test
-    fun togglingOffWhenPersistedCountIsZero_neverDropsBelowZero() = runTest {
-        val today = LocalDate.of(2026, 6, 15)
+    fun togglingOffWhenPersistedCountIsZero_neverDropsBelowZeroAndClearsMessage() = runTest {
+        val nowMillis = utcMillis(2026, 6, 15, 12, 0)
         val habitId = UUID.randomUUID().toString()
         val repository = InMemoryHabitRepository(
             initialHabits = listOf(
                 Habit(
                     id = habitId,
                     title = "Daily Walk",
-                    lastCompletedEpochDay = today.toEpochDay(),
+                    lastCompletedEpochDay = LocalDate(2026, 6, 15).toEpochDays().toLong(),
+                    lastCompletedTimestamp = utcMillis(2026, 6, 15, 8, 0),
+                    nextDueTimestamp = LocalDate(2026, 6, 16).atStartOfDayIn(utc).toEpochMilliseconds(),
                     completedCount = 0,
                     updatedAt = 1_000L,
                 ),
@@ -306,88 +384,18 @@ class HabitViewModelTest {
 
         val viewModel = HabitViewModel(
             repository = repository,
-            currentDateProvider = { today },
-            currentTimeMillisProvider = { 2_000L },
+            currentTimeMillisProvider = { nowMillis },
+            timeZoneProvider = { utc },
         )
 
+        assertEquals(HabitViewModel.COMPLETION_MESSAGE, viewModel.uiState.value.habits.single().completionMessage)
         viewModel.toggleHabitCompleted(habitId)
 
         val item = viewModel.uiState.value.habits.single()
         assertFalse(item.isCompletedToday)
         assertEquals(0, item.completedCount)
+        assertEquals("", item.completionMessage)
+        assertEquals("Due now", item.dueStatusBadge)
         assertEquals(0, repository.getHabitById(habitId)?.completedCount)
-    }
-
-    @Test
-    fun markingHabitCompleted_exposesSupportiveCompletionMessage() {
-        val repository = InMemoryHabitRepository()
-        val viewModel = HabitViewModel(
-            repository = repository,
-            currentDateProvider = { LocalDate.of(2026, 6, 15) },
-            currentTimeMillisProvider = { 1_000L },
-        )
-
-        viewModel.createHabit("Daily Walk")
-        viewModel.createHabit("Meditate")
-        val walkId = viewModel.uiState.value.habits.first { it.title == "Daily Walk" }.id
-        val meditateId = viewModel.uiState.value.habits.first { it.title == "Meditate" }.id
-
-        // Initially uncompleted -> empty message
-        assertTrue(viewModel.uiState.value.habits.all { it.completionMessage.isEmpty() })
-
-        // Mark Daily Walk completed -> shows supportive message only on completed habit
-        viewModel.toggleHabitCompleted(walkId)
-        val walkAfterComplete = viewModel.uiState.value.habits.first { it.id == walkId }
-        val meditateBeforeComplete = viewModel.uiState.value.habits.first { it.id == meditateId }
-        assertTrue(walkAfterComplete.isCompletedToday)
-        assertEquals("Great job showing up today!", HabitViewModel.COMPLETION_MESSAGE)
-        assertEquals(HabitViewModel.COMPLETION_MESSAGE, walkAfterComplete.completionMessage)
-        assertEquals("", meditateBeforeComplete.completionMessage)
-
-        // Mark Meditate completed -> shows supportive message on Meditate as well
-        viewModel.toggleHabitCompleted(meditateId)
-        val meditateAfterComplete = viewModel.uiState.value.habits.first { it.id == meditateId }
-        assertTrue(meditateAfterComplete.isCompletedToday)
-        assertEquals(HabitViewModel.COMPLETION_MESSAGE, meditateAfterComplete.completionMessage)
-    }
-
-    @Test
-    fun uncheckingHabitOrAdvancingDay_clearsCompletionMessageWhilePreservingCompletedCount() {
-        var currentDate = LocalDate.of(2026, 6, 15)
-        val repository = InMemoryHabitRepository()
-        val viewModel = HabitViewModel(
-            repository = repository,
-            currentDateProvider = { currentDate },
-            currentTimeMillisProvider = { 1_000L },
-        )
-
-        viewModel.createHabit("Daily Walk")
-        viewModel.createHabit("Read")
-        val walkId = viewModel.uiState.value.habits.first { it.title == "Daily Walk" }.id
-        val readId = viewModel.uiState.value.habits.first { it.title == "Read" }.id
-
-        viewModel.toggleHabitCompleted(walkId)
-        viewModel.toggleHabitCompleted(readId)
-        assertTrue(viewModel.uiState.value.habits.all { it.completionMessage == HabitViewModel.COMPLETION_MESSAGE })
-
-        // Unchecking Daily Walk on the same day clears its message and decrements its count
-        viewModel.toggleHabitCompleted(walkId)
-        val walkUnchecked = viewModel.uiState.value.habits.first { it.id == walkId }
-        val readStillCompleted = viewModel.uiState.value.habits.first { it.id == readId }
-        assertFalse(walkUnchecked.isCompletedToday)
-        assertEquals("", walkUnchecked.completionMessage)
-        assertEquals(0, walkUnchecked.completedCount)
-        assertTrue(readStillCompleted.isCompletedToday)
-        assertEquals(HabitViewModel.COMPLETION_MESSAGE, readStillCompleted.completionMessage)
-        assertEquals(1, readStillCompleted.completedCount)
-
-        // Advancing clock to next local calendar day resets daily completion and clears message while preserving completedCount
-        currentDate = currentDate.plusDays(1)
-        viewModel.refreshForCurrentDate()
-
-        val readNextDay = viewModel.uiState.value.habits.first { it.id == readId }
-        assertFalse(readNextDay.isCompletedToday)
-        assertEquals("", readNextDay.completionMessage)
-        assertEquals(1, readNextDay.completedCount)
     }
 }

@@ -5,8 +5,9 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.TeckFirst.TeckFirstHabitHelper.domain.Habit
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitRepository
+import com.TeckFirst.TeckFirstHabitHelper.domain.HabitScheduler
 import com.TeckFirst.TeckFirstHabitHelper.domain.InMemoryHabitRepository
-import com.TeckFirst.TeckFirstHabitHelper.domain.sortedForDay
+import com.TeckFirst.TeckFirstHabitHelper.domain.IntervalUnit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -14,13 +15,13 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import java.time.LocalDate
+import kotlinx.datetime.TimeZone
 import java.util.UUID
 
 class HabitViewModel(
     private val repository: HabitRepository = InMemoryHabitRepository(),
-    private val currentDateProvider: () -> LocalDate = { LocalDate.now() },
     private val currentTimeMillisProvider: () -> Long = { System.currentTimeMillis() },
+    private val timeZoneProvider: () -> TimeZone = { TimeZone.currentSystemDefault() },
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
 ) : ViewModel() {
 
@@ -50,7 +51,10 @@ class HabitViewModel(
                 editorDialog = HabitEditorDialogState(
                     habitId = null,
                     draftTitle = "",
-                    showValidationError = false,
+                    intervalValueInput = Habit.DEFAULT_INTERVAL_VALUE.toString(),
+                    intervalUnit = Habit.DEFAULT_INTERVAL_UNIT,
+                    showTitleError = false,
+                    showIntervalError = false,
                 ),
             )
         }
@@ -63,7 +67,14 @@ class HabitViewModel(
                 editorDialog = HabitEditorDialogState(
                     habitId = habit.id,
                     draftTitle = habit.title,
-                    showValidationError = false,
+                    intervalValueInput = habit.intervalValue.toString(),
+                    intervalUnit = if (habit.intervalUnit == IntervalUnit.UNSCHEDULED) {
+                        IntervalUnit.DAYS
+                    } else {
+                        habit.intervalUnit
+                    },
+                    showTitleError = false,
+                    showIntervalError = false,
                 ),
             )
         }
@@ -75,7 +86,32 @@ class HabitViewModel(
             current.copy(
                 editorDialog = dialog.copy(
                     draftTitle = newTitle,
-                    showValidationError = false,
+                    showTitleError = false,
+                ),
+            )
+        }
+    }
+
+    fun onDialogIntervalValueChange(newValue: String) {
+        val sanitized = newValue.filter { it.isDigit() }.take(3)
+        _uiState.update { current ->
+            val dialog = current.editorDialog ?: return@update current
+            current.copy(
+                editorDialog = dialog.copy(
+                    intervalValueInput = sanitized,
+                    showIntervalError = false,
+                ),
+            )
+        }
+    }
+
+    fun onDialogIntervalUnitChange(newUnit: IntervalUnit) {
+        _uiState.update { current ->
+            val dialog = current.editorDialog ?: return@update current
+            current.copy(
+                editorDialog = dialog.copy(
+                    intervalUnit = newUnit,
+                    showIntervalError = false,
                 ),
             )
         }
@@ -89,86 +125,176 @@ class HabitViewModel(
 
     fun saveHabitFromDialog() {
         val dialog = _uiState.value.editorDialog ?: return
-        val trimmed = dialog.draftTitle.trim()
-        if (trimmed.isEmpty()) {
+        val trimmedTitle = dialog.draftTitle.trim()
+        val parsedInterval = dialog.intervalValueInput.toIntOrNull()
+        val isTitleInvalid = trimmedTitle.isEmpty()
+        val isIntervalInvalid = dialog.intervalUnit != IntervalUnit.UNSCHEDULED &&
+            (parsedInterval == null || parsedInterval < 1)
+
+        if (isTitleInvalid || isIntervalInvalid) {
             _uiState.update { current ->
                 current.copy(
-                    editorDialog = dialog.copy(showValidationError = true),
+                    editorDialog = dialog.copy(
+                        showTitleError = isTitleInvalid,
+                        showIntervalError = isIntervalInvalid,
+                    ),
                 )
             }
             return
         }
 
+        val effectiveIntervalValue = parsedInterval ?: Habit.DEFAULT_INTERVAL_VALUE
         if (dialog.habitId == null) {
-            createHabit(trimmed)
+            createHabit(
+                title = trimmedTitle,
+                intervalValue = effectiveIntervalValue,
+                intervalUnit = dialog.intervalUnit,
+            )
         } else {
-            updateHabitTitle(dialog.habitId, trimmed)
+            updateHabit(
+                habitId = dialog.habitId,
+                newTitle = trimmedTitle,
+                intervalValue = effectiveIntervalValue,
+                intervalUnit = dialog.intervalUnit,
+            )
         }
         dismissHabitDialog()
     }
 
-    fun createHabit(title: String) {
+    fun createHabit(
+        title: String,
+        intervalValue: Int = Habit.DEFAULT_INTERVAL_VALUE,
+        intervalUnit: IntervalUnit = Habit.DEFAULT_INTERVAL_UNIT,
+    ) {
         val trimmed = title.trim()
         if (trimmed.isEmpty()) return
 
+        val nowMillis = currentTimeMillisProvider()
+        val safeIntervalValue = intervalValue.coerceAtLeast(1)
         val newHabit = Habit(
             id = idGenerator(),
             title = trimmed,
+            intervalValue = safeIntervalValue,
+            intervalUnit = intervalUnit,
             lastCompletedEpochDay = null,
+            lastCompletedTimestamp = null,
+            nextDueTimestamp = HabitScheduler.calculateNextDueOnCreate(nowMillis, intervalUnit),
             completedCount = 0,
-            updatedAt = currentTimeMillisProvider(),
+            updatedAt = nowMillis,
             isDeleted = false,
         )
         activeHabitsById = activeHabitsById + (newHabit.id to newHabit)
-        syncUiStateFromHabits(activeHabitsById.values.toList())
+        syncUiStateFromHabits(activeHabitsById.values.toList(), nowMillis)
         persistHabit(newHabit)
     }
 
-    fun updateHabitTitle(habitId: String, newTitle: String) {
+    fun updateHabit(
+        habitId: String,
+        newTitle: String,
+        intervalValue: Int,
+        intervalUnit: IntervalUnit,
+    ) {
         val trimmed = newTitle.trim()
         if (trimmed.isEmpty()) return
         val existing = activeHabitsById[habitId] ?: return
 
+        val nowMillis = currentTimeMillisProvider()
+        val timeZone = timeZoneProvider()
+        val safeIntervalValue = intervalValue.coerceAtLeast(1)
+        val scheduleChanged = existing.intervalValue != safeIntervalValue ||
+            existing.intervalUnit != intervalUnit
+
+        val recalculatedNextDue = if (scheduleChanged) {
+            when {
+                intervalUnit == IntervalUnit.UNSCHEDULED -> null
+                existing.lastCompletedTimestamp != null -> HabitScheduler.calculateNextDueAfterCompletion(
+                    completedAtMillis = existing.lastCompletedTimestamp,
+                    intervalValue = safeIntervalValue,
+                    intervalUnit = intervalUnit,
+                    timeZone = timeZone,
+                )
+
+                existing.lastCompletedEpochDay != null && intervalUnit == IntervalUnit.DAYS -> {
+                    HabitScheduler.resolveEffectiveNextDueTimestamp(
+                        habit = existing.copy(
+                            intervalValue = safeIntervalValue,
+                            intervalUnit = intervalUnit,
+                            nextDueTimestamp = null,
+                        ),
+                        timeZone = timeZone,
+                    )
+                }
+
+                else -> HabitScheduler.calculateNextDueOnCreate(nowMillis, intervalUnit)
+            }
+        } else {
+            existing.nextDueTimestamp
+        }
+
         val updatedHabit = existing.copy(
             title = trimmed,
-            updatedAt = currentTimeMillisProvider(),
+            intervalValue = safeIntervalValue,
+            intervalUnit = intervalUnit,
+            nextDueTimestamp = recalculatedNextDue,
+            updatedAt = nowMillis,
         )
         activeHabitsById = activeHabitsById + (updatedHabit.id to updatedHabit)
-        syncUiStateFromHabits(activeHabitsById.values.toList())
+        syncUiStateFromHabits(activeHabitsById.values.toList(), nowMillis, timeZone)
         persistHabit(updatedHabit)
     }
 
     fun toggleHabitCompleted(habitId: String) {
         val existing = activeHabitsById[habitId] ?: return
-        val todayEpochDay = currentDateProvider().toEpochDay()
-        val wasCompletedToday = existing.isCompletedOn(todayEpochDay)
-        val nextCompleted = !wasCompletedToday
+        val nowMillis = currentTimeMillisProvider()
+        val timeZone = timeZoneProvider()
+        val wasCompleted = HabitScheduler.isCompletedForCurrentCycle(existing, nowMillis, timeZone)
+        val nextCompleted = !wasCompleted
         val nextCount = if (nextCompleted) {
             existing.completedCount + 1
         } else {
             (existing.completedCount - 1).coerceAtLeast(0)
         }
 
-        val updatedHabit = existing.copy(
-            lastCompletedEpochDay = if (nextCompleted) todayEpochDay else null,
-            completedCount = nextCount,
-            updatedAt = currentTimeMillisProvider(),
-        )
+        val updatedHabit = if (nextCompleted) {
+            existing.copy(
+                lastCompletedEpochDay = HabitScheduler.epochDayFor(nowMillis, timeZone),
+                lastCompletedTimestamp = nowMillis,
+                nextDueTimestamp = HabitScheduler.calculateNextDueAfterCompletion(
+                    completedAtMillis = nowMillis,
+                    intervalValue = existing.intervalValue,
+                    intervalUnit = existing.intervalUnit,
+                    timeZone = timeZone,
+                ),
+                completedCount = nextCount,
+                updatedAt = nowMillis,
+            )
+        } else {
+            existing.copy(
+                lastCompletedEpochDay = null,
+                lastCompletedTimestamp = null,
+                nextDueTimestamp = HabitScheduler.calculateNextDueOnCreate(nowMillis, existing.intervalUnit),
+                completedCount = nextCount,
+                updatedAt = nowMillis,
+            )
+        }
+
         activeHabitsById = activeHabitsById + (updatedHabit.id to updatedHabit)
-        syncUiStateFromHabits(activeHabitsById.values.toList(), todayEpochDay)
+        syncUiStateFromHabits(activeHabitsById.values.toList(), nowMillis, timeZone)
         persistHabit(updatedHabit)
     }
 
     fun deleteHabit(habitId: String) {
         val existing = activeHabitsById[habitId] ?: return
+        val nowMillis = currentTimeMillisProvider()
         val deletedHabit = existing.copy(
             isDeleted = true,
-            updatedAt = currentTimeMillisProvider(),
+            updatedAt = nowMillis,
         )
         lastDeletedHabit = deletedHabit
         activeHabitsById = activeHabitsById - habitId
         syncUiStateFromHabits(
             habits = activeHabitsById.values.toList(),
+            nowMillis = nowMillis,
             pendingUndoOverride = DeletedHabitNotice(
                 habitId = deletedHabit.id,
                 title = deletedHabit.title,
@@ -179,14 +305,16 @@ class HabitViewModel(
 
     fun undoDeleteHabit() {
         val deleted = lastDeletedHabit ?: return
+        val nowMillis = currentTimeMillisProvider()
         val restoredHabit = deleted.copy(
             isDeleted = false,
-            updatedAt = currentTimeMillisProvider(),
+            updatedAt = nowMillis,
         )
         lastDeletedHabit = null
         activeHabitsById = activeHabitsById + (restoredHabit.id to restoredHabit)
         syncUiStateFromHabits(
             habits = activeHabitsById.values.toList(),
+            nowMillis = nowMillis,
             clearPendingUndo = true,
         )
         persistHabit(restoredHabit)
@@ -201,20 +329,25 @@ class HabitViewModel(
 
     private fun syncUiStateFromHabits(
         habits: List<Habit>,
-        todayEpochDay: Long = currentDateProvider().toEpochDay(),
+        nowMillis: Long = currentTimeMillisProvider(),
+        timeZone: TimeZone = timeZoneProvider(),
         pendingUndoOverride: DeletedHabitNotice? = null,
         clearPendingUndo: Boolean = false,
     ) {
-        val sortedItems = habits
-            .sortedForDay(todayEpochDay)
+        val sortedItems = HabitScheduler.sortedForTime(habits, nowMillis, timeZone)
             .map { habit ->
-                val completedToday = habit.isCompletedOn(todayEpochDay)
+                val completedForCycle = HabitScheduler.isCompletedForCurrentCycle(habit, nowMillis, timeZone)
                 HabitItemUiState(
                     id = habit.id,
                     title = habit.title,
-                    isCompletedToday = completedToday,
+                    isCompletedToday = completedForCycle,
                     completedCount = habit.completedCount,
-                    completionMessage = if (completedToday) COMPLETION_MESSAGE else "",
+                    intervalValue = habit.intervalValue,
+                    intervalUnit = habit.intervalUnit,
+                    intervalLabel = HabitScheduler.formatIntervalLabel(habit.intervalValue, habit.intervalUnit),
+                    dueStatusBadge = HabitScheduler.formatDueStatusBadge(habit, nowMillis, timeZone),
+                    nextDueTimestamp = HabitScheduler.resolveEffectiveNextDueTimestamp(habit, timeZone),
+                    completionMessage = if (completedForCycle) COMPLETION_MESSAGE else "",
                 )
             }
         val (completed, remaining) = sortedItems.partition { it.isCompletedToday }
@@ -246,8 +379,8 @@ class HabitViewModel(
 
         fun factory(
             repository: HabitRepository,
-            currentDateProvider: () -> LocalDate = { LocalDate.now() },
             currentTimeMillisProvider: () -> Long = { System.currentTimeMillis() },
+            timeZoneProvider: () -> TimeZone = { TimeZone.currentSystemDefault() },
             idGenerator: () -> String = { UUID.randomUUID().toString() },
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
@@ -255,8 +388,8 @@ class HabitViewModel(
                 if (modelClass.isAssignableFrom(HabitViewModel::class.java)) {
                     return HabitViewModel(
                         repository = repository,
-                        currentDateProvider = currentDateProvider,
                         currentTimeMillisProvider = currentTimeMillisProvider,
+                        timeZoneProvider = timeZoneProvider,
                         idGenerator = idGenerator,
                     ) as T
                 }
