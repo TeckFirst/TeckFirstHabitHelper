@@ -14,8 +14,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -23,6 +25,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -45,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -55,11 +59,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.TeckFirst.TeckFirstHabitHelper.data.HabitDatabase
 import com.TeckFirst.TeckFirstHabitHelper.data.RoomHabitRepository
+import com.TeckFirst.TeckFirstHabitHelper.domain.HabitScheduler
+import com.TeckFirst.TeckFirstHabitHelper.domain.IntervalUnit
 import kotlinx.coroutines.delay
-import java.time.Duration
-import java.time.LocalDate
-import java.time.LocalDateTime
-import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -105,10 +108,7 @@ fun HabitTrackerRoute(
 
     LaunchedEffect(habitViewModel) {
         while (true) {
-            val now = LocalDateTime.now()
-            val nextMidnight = LocalDate.now().plusDays(1).atStartOfDay()
-            val millisUntilMidnight = Duration.between(now, nextMidnight).toMillis().coerceAtLeast(1_000L)
-            delay(millisUntilMidnight.milliseconds)
+            delay(60.seconds)
             habitViewModel.refreshForCurrentDate()
         }
     }
@@ -134,6 +134,8 @@ fun HabitTrackerRoute(
         onOpenEditDialog = habitViewModel::openEditHabitDialog,
         onDeleteHabit = habitViewModel::deleteHabit,
         onDialogTitleChange = habitViewModel::onDialogTitleChange,
+        onDialogIntervalValueChange = habitViewModel::onDialogIntervalValueChange,
+        onDialogIntervalUnitChange = habitViewModel::onDialogIntervalUnitChange,
         onSaveDialog = habitViewModel::saveHabitFromDialog,
         onDismissDialog = habitViewModel::dismissHabitDialog,
         modifier = modifier,
@@ -150,6 +152,8 @@ fun HabitTrackerScreen(
     onOpenEditDialog: (String) -> Unit,
     onDeleteHabit: (String) -> Unit,
     onDialogTitleChange: (String) -> Unit,
+    onDialogIntervalValueChange: (String) -> Unit,
+    onDialogIntervalUnitChange: (IntervalUnit) -> Unit,
     onSaveDialog: () -> Unit,
     onDismissDialog: () -> Unit,
     modifier: Modifier = Modifier,
@@ -198,7 +202,7 @@ fun HabitTrackerScreen(
                 item(key = "summary_card") {
                     TotalCompletionsCard(
                         totalCompletions = uiState.totalCompletions,
-                        completedTodayCount = uiState.completedToday.size,
+                        completedCount = uiState.completedToday.size,
                         totalHabitsCount = uiState.habits.size,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -207,7 +211,7 @@ fun HabitTrackerScreen(
                 if (uiState.remainingToday.isNotEmpty()) {
                     item(key = "remaining_header") {
                         SectionHeader(
-                            title = "Remaining Today (${uiState.remainingToday.size})",
+                            title = "Due Now (${uiState.remainingToday.size})",
                         )
                     }
                     items(
@@ -226,7 +230,7 @@ fun HabitTrackerScreen(
                 if (uiState.completedToday.isNotEmpty()) {
                     item(key = "completed_header") {
                         SectionHeader(
-                            title = "Completed Today (${uiState.completedToday.size})",
+                            title = "Completed (${uiState.completedToday.size})",
                         )
                     }
                     items(
@@ -248,6 +252,8 @@ fun HabitTrackerScreen(
             HabitEditorDialog(
                 dialogState = dialogState,
                 onTitleChange = onDialogTitleChange,
+                onIntervalValueChange = onDialogIntervalValueChange,
+                onIntervalUnitChange = onDialogIntervalUnitChange,
                 onConfirm = onSaveDialog,
                 onDismiss = onDismissDialog,
             )
@@ -258,7 +264,7 @@ fun HabitTrackerScreen(
 @Composable
 fun TotalCompletionsCard(
     totalCompletions: Int,
-    completedTodayCount: Int,
+    completedCount: Int,
     totalHabitsCount: Int,
     modifier: Modifier = Modifier,
 ) {
@@ -282,7 +288,7 @@ fun TotalCompletionsCard(
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                 )
                 Text(
-                    text = "$completedTodayCount of $totalHabitsCount done today",
+                    text = "$completedCount of $totalHabitsCount on track",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                 )
@@ -309,6 +315,38 @@ fun SectionHeader(
         color = MaterialTheme.colorScheme.primary,
         modifier = modifier.padding(top = 4.dp, bottom = 2.dp),
     )
+}
+
+@Composable
+fun StatusBadge(
+    text: String,
+    isDueNow: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val containerColor = if (isDueNow) {
+        MaterialTheme.colorScheme.tertiaryContainer
+    } else {
+        MaterialTheme.colorScheme.secondaryContainer
+    }
+    val contentColor = if (isDueNow) {
+        MaterialTheme.colorScheme.onTertiaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSecondaryContainer
+    }
+
+    Surface(
+        color = containerColor,
+        shape = MaterialTheme.shapes.small,
+        modifier = modifier,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Medium,
+            color = contentColor,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+        )
+    }
 }
 
 @Composable
@@ -355,9 +393,14 @@ fun HabitRowCard(
                         },
                     )
                     Text(
-                        text = "Total completions: ${habit.completedCount}",
+                        text = "${habit.intervalLabel} • Total completions: ${habit.completedCount}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    StatusBadge(
+                        text = habit.dueStatusBadge,
+                        isDueNow = !habit.isCompletedToday,
                     )
                 }
             }
@@ -367,7 +410,7 @@ fun HabitRowCard(
                     shape = MaterialTheme.shapes.small,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 12.dp, top = 6.dp, end = 12.dp),
+                        .padding(start = 12.dp, top = 8.dp, end = 12.dp),
                 ) {
                     Text(
                         text = habit.completionMessage,
@@ -408,14 +451,14 @@ fun EmptyHabitsState(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
-            text = "No daily habits yet",
+            text = "No habits yet",
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.SemiBold,
             textAlign = TextAlign.Center,
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = "Start small and build momentum. Tap + below to add your first daily habit.",
+            text = "Start small and build momentum. Tap + below to create a daily, hourly, or multi-day habit.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
@@ -431,29 +474,84 @@ fun EmptyHabitsState(
 fun HabitEditorDialog(
     dialogState: HabitEditorDialogState,
     onTitleChange: (String) -> Unit,
+    onIntervalValueChange: (String) -> Unit,
+    onIntervalUnitChange: (IntervalUnit) -> Unit,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val parsedValue = dialogState.intervalValueInput.toIntOrNull()
+    val schedulePreview = if (parsedValue != null && parsedValue >= 1) {
+        HabitScheduler.formatIntervalLabel(parsedValue, dialogState.intervalUnit)
+    } else {
+        "Enter a positive number"
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Text(if (dialogState.isEditing) "Edit Habit" else "New Daily Habit")
+            Text(if (dialogState.isEditing) "Edit Habit" else "New Habit")
         },
         text = {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(
                     value = dialogState.draftTitle,
                     onValueChange = onTitleChange,
                     label = { Text("Habit title") },
                     placeholder = { Text("e.g. Daily Walk") },
                     singleLine = true,
-                    isError = dialogState.showValidationError,
-                    supportingText = if (dialogState.showValidationError) {
+                    isError = dialogState.showTitleError,
+                    supportingText = if (dialogState.showTitleError) {
                         { Text("Please enter a habit title") }
                     } else {
                         null
                     },
                     modifier = Modifier.fillMaxWidth(),
+                )
+
+                Text(
+                    text = "Repeat every",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    OutlinedTextField(
+                        value = dialogState.intervalValueInput,
+                        onValueChange = onIntervalValueChange,
+                        singleLine = true,
+                        isError = dialogState.showIntervalError,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.width(88.dp),
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    FilterChip(
+                        selected = dialogState.intervalUnit == IntervalUnit.HOURS,
+                        onClick = { onIntervalUnitChange(IntervalUnit.HOURS) },
+                        label = { Text("Hours") },
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    FilterChip(
+                        selected = dialogState.intervalUnit == IntervalUnit.DAYS,
+                        onClick = { onIntervalUnitChange(IntervalUnit.DAYS) },
+                        label = { Text("Days") },
+                    )
+                }
+
+                Text(
+                    text = if (dialogState.showIntervalError) {
+                        "Interval must be at least 1"
+                    } else {
+                        "Schedule: $schedulePreview"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (dialogState.showIntervalError) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                 )
             }
         },
@@ -470,27 +568,50 @@ fun HabitEditorDialog(
     )
 }
 
-@Preview(showBackground = true, name = "Multi-Habit Tracker - Populated")
+@Preview(showBackground = true, name = "Flexible Intervals Tracker - Populated")
 @Composable
 private fun HabitTrackerScreenPopulatedPreview() {
-    val remaining = listOf(
-        HabitItemUiState(id = "1", title = "Daily Walk", isCompletedToday = false, completedCount = 12),
-        HabitItemUiState(id = "2", title = "Read 20 Minutes", isCompletedToday = false, completedCount = 5),
+    val dueNow = listOf(
+        HabitItemUiState(
+            id = "1",
+            title = "Daily Walk",
+            isCompletedToday = false,
+            completedCount = 12,
+            intervalValue = 1,
+            intervalUnit = IntervalUnit.DAYS,
+            intervalLabel = "Daily",
+            dueStatusBadge = "Due now",
+        ),
     )
     val completed = listOf(
         HabitItemUiState(
-            id = "3",
-            title = "Drink Water",
+            id = "2",
+            title = "Hydrate",
             isCompletedToday = true,
             completedCount = 24,
+            intervalValue = 7,
+            intervalUnit = IntervalUnit.HOURS,
+            intervalLabel = "Every 7 hours",
+            dueStatusBadge = "Due in 4 hours",
+            completionMessage = HabitViewModel.COMPLETION_MESSAGE,
+        ),
+        HabitItemUiState(
+            id = "3",
+            title = "Strength Training",
+            isCompletedToday = true,
+            completedCount = 6,
+            intervalValue = 3,
+            intervalUnit = IntervalUnit.DAYS,
+            intervalLabel = "Every 3 days",
+            dueStatusBadge = "Next due Thursday",
             completionMessage = HabitViewModel.COMPLETION_MESSAGE,
         ),
     )
     MaterialTheme {
         HabitTrackerScreen(
             uiState = HabitUiState(
-                habits = remaining + completed,
-                remainingToday = remaining,
+                habits = dueNow + completed,
+                remainingToday = dueNow,
                 completedToday = completed,
             ),
             snackbarHostState = remember { SnackbarHostState() },
@@ -499,13 +620,15 @@ private fun HabitTrackerScreenPopulatedPreview() {
             onOpenEditDialog = {},
             onDeleteHabit = {},
             onDialogTitleChange = {},
+            onDialogIntervalValueChange = {},
+            onDialogIntervalUnitChange = {},
             onSaveDialog = {},
             onDismissDialog = {},
         )
     }
 }
 
-@Preview(showBackground = true, name = "Multi-Habit Tracker - Empty State")
+@Preview(showBackground = true, name = "Flexible Intervals - Empty State")
 @Composable
 private fun HabitTrackerScreenEmptyPreview() {
     MaterialTheme {
@@ -517,19 +640,27 @@ private fun HabitTrackerScreenEmptyPreview() {
             onOpenEditDialog = {},
             onDeleteHabit = {},
             onDialogTitleChange = {},
+            onDialogIntervalValueChange = {},
+            onDialogIntervalUnitChange = {},
             onSaveDialog = {},
             onDismissDialog = {},
         )
     }
 }
 
-@Preview(showBackground = true, name = "Habit Editor Dialog")
+@Preview(showBackground = true, name = "Habit Editor Dialog - Intervals")
 @Composable
 private fun HabitEditorDialogPreview() {
     MaterialTheme {
         HabitEditorDialog(
-            dialogState = HabitEditorDialogState(draftTitle = "Evening Stretch"),
+            dialogState = HabitEditorDialogState(
+                draftTitle = "Strength Training",
+                intervalValueInput = "3",
+                intervalUnit = IntervalUnit.DAYS,
+            ),
             onTitleChange = {},
+            onIntervalValueChange = {},
+            onIntervalUnitChange = {},
             onConfirm = {},
             onDismiss = {},
         )

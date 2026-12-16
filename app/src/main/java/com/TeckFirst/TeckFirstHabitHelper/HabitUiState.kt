@@ -1,17 +1,28 @@
 package com.TeckFirst.TeckFirstHabitHelper
 
+import com.TeckFirst.TeckFirstHabitHelper.domain.Habit
+import com.TeckFirst.TeckFirstHabitHelper.domain.IntervalUnit
+
 data class HabitItemUiState(
     val id: String,
     val title: String,
     val isCompletedToday: Boolean,
     val completedCount: Int,
+    val intervalValue: Int = Habit.DEFAULT_INTERVAL_VALUE,
+    val intervalUnit: IntervalUnit = Habit.DEFAULT_INTERVAL_UNIT,
+    val intervalLabel: String = "Daily",
+    val dueStatusBadge: String = "Due now",
+    val nextDueTimestamp: Long? = null,
     val completionMessage: String = "",
 )
 
 data class HabitEditorDialogState(
     val habitId: String? = null,
     val draftTitle: String = "",
-    val showValidationError: Boolean = false,
+    val intervalValueInput: String = Habit.DEFAULT_INTERVAL_VALUE.toString(),
+    val intervalUnit: IntervalUnit = Habit.DEFAULT_INTERVAL_UNIT,
+    val showTitleError: Boolean = false,
+    val showIntervalError: Boolean = false,
 ) {
     val isEditing: Boolean get() = habitId != null
 }

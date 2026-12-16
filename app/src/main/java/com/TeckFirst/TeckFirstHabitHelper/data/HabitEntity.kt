@@ -1,8 +1,10 @@
 package com.TeckFirst.TeckFirstHabitHelper.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 import com.TeckFirst.TeckFirstHabitHelper.domain.Habit
+import com.TeckFirst.TeckFirstHabitHelper.domain.IntervalUnit
 import java.util.UUID
 
 @Entity(tableName = "habits")
@@ -14,12 +16,22 @@ data class HabitEntity(
     val completedCount: Int = 0,
     val updatedAt: Long,
     val isDeleted: Boolean = false,
+    @ColumnInfo(defaultValue = "1")
+    val intervalValue: Int = Habit.DEFAULT_INTERVAL_VALUE,
+    @ColumnInfo(defaultValue = "DAYS")
+    val intervalUnit: IntervalUnit = Habit.DEFAULT_INTERVAL_UNIT,
+    val lastCompletedTimestamp: Long? = null,
+    val nextDueTimestamp: Long? = null,
 )
 
 fun HabitEntity.toDomain(): Habit = Habit(
     id = id,
     title = title,
+    intervalValue = intervalValue,
+    intervalUnit = intervalUnit,
     lastCompletedEpochDay = lastCompletedEpochDay,
+    lastCompletedTimestamp = lastCompletedTimestamp,
+    nextDueTimestamp = nextDueTimestamp,
     completedCount = completedCount,
     updatedAt = updatedAt,
     isDeleted = isDeleted,
@@ -32,4 +44,8 @@ fun Habit.toEntity(): HabitEntity = HabitEntity(
     completedCount = completedCount,
     updatedAt = updatedAt,
     isDeleted = isDeleted,
+    intervalValue = intervalValue,
+    intervalUnit = intervalUnit,
+    lastCompletedTimestamp = lastCompletedTimestamp,
+    nextDueTimestamp = nextDueTimestamp,
 )
