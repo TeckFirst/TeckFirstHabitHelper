@@ -20,6 +20,13 @@ import kotlinx.datetime.LocalTime
 import kotlinx.datetime.TimeZone
 import java.util.UUID
 
+/**
+ * Screen-level ViewModel driving the Habit Tracker under MVVM + Unidirectional Data Flow (UDF).
+ *
+ * Uses manual constructor injection for [repository], clock ([currentTimeMillisProvider]),
+ * timezone ([timeZoneProvider]), and UUID generation ([idGenerator]) so interval rollovers,
+ * prescheduled slot transitions, and CRUD operations are deterministic in unit tests.
+ */
 class HabitViewModel(
     private val repository: HabitRepository = InMemoryHabitRepository(),
     private val currentTimeMillisProvider: () -> Long = { System.currentTimeMillis() },
@@ -27,11 +34,15 @@ class HabitViewModel(
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
 ) : ViewModel() {
 
+    // Serializes async repository writes so rapid taps (e.g., toggle + edit) cannot persist out of order.
     private val persistMutex = Mutex()
+    // Local cache of active habits enabling optimistic UI updates before Room emits the updated Flow.
     private var activeHabitsById: Map<String, Habit> = emptyMap()
     private var lastDeletedHabit: Habit? = null
 
     private val _uiState = MutableStateFlow(HabitUiState())
+
+    /** Observed by the Compose UI to render the current habit list, dialog state, and Undo banner. */
     val uiState: StateFlow<HabitUiState> = _uiState.asStateFlow()
 
     init {
@@ -43,10 +54,15 @@ class HabitViewModel(
         }
     }
 
+    /**
+     * Re-evaluates cycle completion status and due-status badges against the current clock.
+     * Invoked on lifecycle resume and periodic UI ticks so habits flip back to "Due now" automatically.
+     */
     fun refreshForCurrentDate() {
         syncUiStateFromHabits(activeHabitsById.values.toList())
     }
 
+    /** Opens the Create/Edit dialog pre-populated with default daily and prescheduled form values. */
     fun openCreateHabitDialog() {
         _uiState.update { current ->
             current.copy(
@@ -65,6 +81,10 @@ class HabitViewModel(
         }
     }
 
+    /**
+     * Opens the editor dialog populated with an existing habit's fields.
+     * No-ops if [habitId] is not currently active.
+     */
     fun openEditHabitDialog(habitId: String) {
         val habit = activeHabitsById[habitId] ?: return
         _uiState.update { current ->
@@ -73,11 +93,13 @@ class HabitViewModel(
                     habitId = habit.id,
                     draftTitle = habit.title,
                     intervalValueInput = habit.intervalValue.toString(),
+                    // The editor exposes Days, Hours, and Scheduled chips; map placeholder UNSCHEDULED to DAYS.
                     intervalUnit = if (habit.intervalUnit == IntervalUnit.UNSCHEDULED) {
                         IntervalUnit.DAYS
                     } else {
                         habit.intervalUnit
                     },
+                    // Pre-seed sensible defaults when editing an interval habit so switching to "Scheduled" is ready to save.
                     scheduledDays = habit.scheduledDays.ifEmpty { Habit.DEFAULT_SCHEDULED_DAYS },
                     scheduledTimes = habit.scheduledTimes.ifEmpty { Habit.DEFAULT_SCHEDULED_TIMES },
                     showTitleError = false,
@@ -88,6 +110,7 @@ class HabitViewModel(
         }
     }
 
+    /** Updates the dialog's draft title and clears any prior title validation error. */
     fun onDialogTitleChange(newTitle: String) {
         _uiState.update { current ->
             val dialog = current.editorDialog ?: return@update current
@@ -100,6 +123,7 @@ class HabitViewModel(
         }
     }
 
+    /** Sanitizes interval input to at most 3 ASCII digits and clears any prior interval error. */
     fun onDialogIntervalValueChange(newValue: String) {
         val sanitized = newValue.filter { it.isDigit() }.take(3)
         _uiState.update { current ->
@@ -113,6 +137,7 @@ class HabitViewModel(
         }
     }
 
+    /** Switches the selected schedule mode in the active editor dialog and clears mode-specific errors. */
     fun onDialogIntervalUnitChange(newUnit: IntervalUnit) {
         _uiState.update { current ->
             val dialog = current.editorDialog ?: return@update current
@@ -126,6 +151,7 @@ class HabitViewModel(
         }
     }
 
+    /** Toggles a single [day] on or off in the active dialog's prescheduled day selection. */
     fun onDialogToggleScheduledDay(day: DayOfWeek) {
         _uiState.update { current ->
             val dialog = current.editorDialog ?: return@update current
@@ -143,6 +169,7 @@ class HabitViewModel(
         }
     }
 
+    /** Replaces the active dialog's selected weekdays (e.g., via the "Every day" / "M/W/F" preset toggle). */
     fun onDialogScheduledDaysChange(days: Set<DayOfWeek>) {
         _uiState.update { current ->
             val dialog = current.editorDialog ?: return@update current
@@ -155,6 +182,7 @@ class HabitViewModel(
         }
     }
 
+    /** Replaces the active dialog's prescheduled times, keeping them deduplicated and chronologically sorted. */
     fun onDialogScheduledTimesChange(times: List<LocalTime>) {
         _uiState.update { current ->
             val dialog = current.editorDialog ?: return@update current
@@ -167,6 +195,7 @@ class HabitViewModel(
         }
     }
 
+    /** Adds [time] to the active dialog's prescheduled time list, deduplicating and sorting chronologically. */
     fun onDialogAddScheduledTime(time: LocalTime) {
         _uiState.update { current ->
             val dialog = current.editorDialog ?: return@update current
@@ -179,6 +208,7 @@ class HabitViewModel(
         }
     }
 
+    /** Removes [time] from the active dialog's prescheduled time list. */
     fun onDialogRemoveScheduledTime(time: LocalTime) {
         _uiState.update { current ->
             val dialog = current.editorDialog ?: return@update current
@@ -191,12 +221,19 @@ class HabitViewModel(
         }
     }
 
+    /** Closes the Create/Edit dialog without saving draft changes. */
     fun dismissHabitDialog() {
         _uiState.update { current ->
             current.copy(editorDialog = null)
         }
     }
 
+    /**
+     * Validates the active editor dialog and commits either a create or update operation.
+     *
+     * Keeps the dialog open with inline error flags if the title is blank, a `HOURS`/`DAYS`
+     * interval is `< 1`, or a [IntervalUnit.PRESCHEDULED] habit is missing days or times.
+     */
     fun saveHabitFromDialog() {
         val dialog = _uiState.value.editorDialog ?: return
         val trimmedTitle = dialog.draftTitle.trim()
@@ -221,6 +258,7 @@ class HabitViewModel(
         }
 
         val effectiveIntervalValue = parsedInterval ?: Habit.DEFAULT_INTERVAL_VALUE
+        // Clear prescheduled fields when saving a non-prescheduled habit so stale slots don't linger in Room.
         val effectiveDays = if (dialog.intervalUnit == IntervalUnit.PRESCHEDULED) {
             dialog.scheduledDays
         } else {
@@ -253,6 +291,11 @@ class HabitViewModel(
         dismissHabitDialog()
     }
 
+    /**
+     * Creates a new habit with its initial `nextDueTimestamp` and persists it asynchronously.
+     * Blank titles are ignored; non-positive [intervalValue] values are clamped to `1`, and
+     * [scheduledTimes] are normalized (deduplicated + sorted).
+     */
     fun createHabit(
         title: String,
         intervalValue: Int = Habit.DEFAULT_INTERVAL_VALUE,
@@ -287,11 +330,19 @@ class HabitViewModel(
             updatedAt = nowMillis,
             isDeleted = false,
         )
+        // Update local cache and UI state immediately so new rows appear without waiting for disk I/O.
         activeHabitsById = activeHabitsById + (newHabit.id to newHabit)
         syncUiStateFromHabits(activeHabitsById.values.toList(), nowMillis, timeZone)
         persistHabit(newHabit)
     }
 
+    /**
+     * Updates an existing habit's title and/or schedule while preserving its completion count.
+     *
+     * Whenever the cadence or prescheduled slots change, `nextDueTimestamp` is recalculated:
+     * - [IntervalUnit.PRESCHEDULED] snaps to the next upcoming slot from `nowMillis`.
+     * - `HOURS`/`DAYS` recompute from the prior completion timestamp (or legacy V0.3 epoch day).
+     */
     fun updateHabit(
         habitId: String,
         newTitle: String,
@@ -316,6 +367,7 @@ class HabitViewModel(
         val recalculatedNextDue = if (scheduleChanged) {
             when {
                 intervalUnit == IntervalUnit.UNSCHEDULED -> null
+                // Prescheduled edits anchor from now so the user immediately sees the next valid slot on the new timetable.
                 intervalUnit == IntervalUnit.PRESCHEDULED -> HabitScheduler.calculateNextDueOnCreate(
                     nowMillis = nowMillis,
                     intervalUnit = intervalUnit,
@@ -331,6 +383,7 @@ class HabitViewModel(
                     timeZone = timeZone,
                 )
 
+                // Preserve completion credit for legacy V0.3 rows that only have lastCompletedEpochDay.
                 existing.lastCompletedEpochDay != null && intervalUnit == IntervalUnit.DAYS -> {
                     HabitScheduler.resolveEffectiveNextDueTimestamp(
                         habit = existing.copy(
@@ -362,6 +415,14 @@ class HabitViewModel(
         persistHabit(updatedHabit)
     }
 
+    /**
+     * Toggles a habit's completion state for the active cycle.
+     *
+     * Marking complete increments [Habit.completedCount] and advances `nextDueTimestamp` (passing
+     * `existing.nextDueTimestamp` so early prescheduled completions advance past the upcoming slot).
+     * Unchecking decrements [Habit.completedCount] (clamped at `0`), clears completion timestamps,
+     * and resets scheduled/prescheduled habits to `nowMillis` (`"Due now"`).
+     */
     fun toggleHabitCompleted(habitId: String) {
         val existing = activeHabitsById[habitId] ?: return
         val nowMillis = currentTimeMillisProvider()
@@ -371,6 +432,7 @@ class HabitViewModel(
         val nextCount = if (nextCompleted) {
             existing.completedCount + 1
         } else {
+            // Defensive floor prevents negative counts if historical data was ever zeroed out.
             (existing.completedCount - 1).coerceAtLeast(0)
         }
 
@@ -394,6 +456,7 @@ class HabitViewModel(
             existing.copy(
                 lastCompletedEpochDay = null,
                 lastCompletedTimestamp = null,
+                // Resetting to nowMillis marks an unchecked habit immediately due again so the user can re-toggle it.
                 nextDueTimestamp = when (existing.intervalUnit) {
                     IntervalUnit.HOURS, IntervalUnit.DAYS, IntervalUnit.PRESCHEDULED -> nowMillis
                     IntervalUnit.UNSCHEDULED -> null
@@ -408,6 +471,10 @@ class HabitViewModel(
         persistHabit(updatedHabit)
     }
 
+    /**
+     * Soft-deletes [habitId] by setting `isDeleted = true` rather than removing the row,
+     * and exposes a [DeletedHabitNotice] so the UI can offer an Undo snackbar.
+     */
     fun deleteHabit(habitId: String) {
         val existing = activeHabitsById[habitId] ?: return
         val nowMillis = currentTimeMillisProvider()
@@ -428,6 +495,7 @@ class HabitViewModel(
         persistHabit(deletedHabit)
     }
 
+    /** Restores the most recently soft-deleted habit by flipping `isDeleted` back to `false`. */
     fun undoDeleteHabit() {
         val deleted = lastDeletedHabit ?: return
         val nowMillis = currentTimeMillisProvider()
@@ -445,6 +513,7 @@ class HabitViewModel(
         persistHabit(restoredHabit)
     }
 
+    /** Clears the transient Undo notice once the snackbar is dismissed without action. */
     fun dismissUndoDelete() {
         lastDeletedHabit = null
         _uiState.update { current ->
@@ -452,6 +521,7 @@ class HabitViewModel(
         }
     }
 
+    /** Projects domain [habits] into a sorted, partitioned [HabitUiState] snapshot for the given clock/timezone. */
     private fun syncUiStateFromHabits(
         habits: List<Habit>,
         nowMillis: Long = currentTimeMillisProvider(),
@@ -507,8 +577,10 @@ class HabitViewModel(
     }
 
     companion object {
+        /** Supportive feedback shown beneath any habit currently marked complete for its active cycle. */
         const val COMPLETION_MESSAGE = "Great job showing up today!"
 
+        /** Manual [ViewModelProvider.Factory] wiring [HabitViewModel] dependencies without a DI framework. */
         fun factory(
             repository: HabitRepository,
             currentTimeMillisProvider: () -> Long = { System.currentTimeMillis() },

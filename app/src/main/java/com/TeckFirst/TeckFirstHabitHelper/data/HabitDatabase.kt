@@ -10,6 +10,15 @@ import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.execSQL
 
+/**
+ * Local-only Room database storing user habits offline on the device.
+ *
+ * Schema history:
+ * - **v1 (V0.2–V0.3):** `habits` table with daily tracking (`lastCompletedEpochDay`, `completedCount`, `isDeleted`).
+ * - **v2 (V0.4):** Adds flexible interval columns (`intervalValue`, `intervalUnit`,
+ *   `lastCompletedTimestamp`, `nextDueTimestamp`) via [MIGRATION_1_2].
+ * - **v3 (V0.5):** Adds prescheduled day/time columns (`scheduledDays`, `scheduledTimes`) via [MIGRATION_2_3].
+ */
 @Database(
     entities = [HabitEntity::class],
     version = 3,
@@ -18,6 +27,7 @@ import androidx.sqlite.execSQL
 @TypeConverters(HabitTypeConverters::class)
 abstract class HabitDatabase : RoomDatabase() {
 
+    /** Provides the DAO used to query and upsert [HabitEntity] rows. */
     abstract fun habitDao(): HabitDao
 
     companion object {
@@ -35,12 +45,19 @@ abstract class HabitDatabase : RoomDatabase() {
             "ALTER TABLE habits ADD COLUMN scheduledTimes TEXT NOT NULL DEFAULT ''",
         )
 
+        /** Non-destructive v1 -> v2 migration defaulting legacy V0.2/V0.3 rows to `"Every 1 day"`. */
         val MIGRATION_1_2: Migration = sqlMigration(1, 2, MIGRATION_1_2_STATEMENTS)
+
+        /** Non-destructive v2 -> v3 migration adding empty prescheduled day/time strings to existing rows. */
         val MIGRATION_2_3: Migration = sqlMigration(2, 3, MIGRATION_2_3_STATEMENTS)
 
         @Volatile
         private var instance: HabitDatabase? = null
 
+        /**
+         * Returns the process-wide singleton [HabitDatabase], creating it lazily with double-checked locking.
+         * Always binds to `context.applicationContext` to prevent leaking an Activity context.
+         */
         fun getInstance(context: Context): HabitDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -54,6 +71,7 @@ abstract class HabitDatabase : RoomDatabase() {
             }
         }
 
+        // Implements both SupportSQLiteDatabase (Android runtime) and SQLiteConnection (Room KMP / JVM SQLite tests).
         private fun sqlMigration(
             startVersion: Int,
             endVersion: Int,

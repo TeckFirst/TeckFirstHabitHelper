@@ -16,6 +16,14 @@ import kotlin.time.Duration.Companion.hours
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
 
+/**
+ * Pure Kotlin scheduling and due-status engine built on `kotlinx.datetime`.
+ *
+ * Centralizes repeating interval rollovers (`HOURS`, `DAYS`), prescheduled weekday/time-slot
+ * resolution (`PRESCHEDULED`), legacy V0.3 epoch-day fallbacks, user-facing badge formatting,
+ * and deterministic list sorting so ViewModels and unit tests evaluate time consistently across
+ * time zones and midnight/weekend boundaries.
+ */
 @OptIn(ExperimentalTime::class)
 object HabitScheduler {
 
@@ -31,12 +39,23 @@ object HabitScheduler {
     )
     private val WEEKENDS = setOf(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY)
 
+    /**
+     * Converts UTC [timestampMillis] into the local calendar epoch day in [timeZone].
+     */
     fun epochDayFor(timestampMillis: Long, timeZone: TimeZone): Long =
         Instant.fromEpochMilliseconds(timestampMillis)
             .toLocalDateTime(timeZone)
             .date
             .toEpochDays()
 
+    /**
+     * Computes the initial `nextDueTimestamp` when a habit is created at [nowMillis].
+     *
+     * - [IntervalUnit.HOURS] / [IntervalUnit.DAYS]: immediately due at [nowMillis].
+     * - [IntervalUnit.PRESCHEDULED]: earliest scheduled slot at or after [nowMillis] in [timeZone],
+     *   or `null` if [scheduledDays] or [scheduledTimes] is empty.
+     * - [IntervalUnit.UNSCHEDULED]: `null`.
+     */
     fun calculateNextDueOnCreate(
         nowMillis: Long,
         intervalUnit: IntervalUnit,
@@ -56,6 +75,17 @@ object HabitScheduler {
         IntervalUnit.UNSCHEDULED -> null
     }
 
+    /**
+     * Calculates the next UTC due timestamp after completing a habit at [completedAtMillis].
+     *
+     * - [IntervalUnit.HOURS]: adds `max(1, intervalValue)` exact hours to [completedAtMillis].
+     * - [IntervalUnit.DAYS]: advances `max(1, intervalValue)` local calendar days and aligns to
+     *   local start-of-day (midnight) in [timeZone] so late-evening completions still reset at midnight.
+     * - [IntervalUnit.PRESCHEDULED]: advances to the next slot strictly after
+     *   `max(completedAtMillis, currentDueTimestamp)`, so completing early advances past the
+     *   upcoming slot while completing late skips any elapsed past slots.
+     * - [IntervalUnit.UNSCHEDULED]: returns `null`.
+     */
     fun calculateNextDueAfterCompletion(
         completedAtMillis: Long,
         intervalValue: Int,
@@ -65,6 +95,7 @@ object HabitScheduler {
         scheduledTimes: List<LocalTime> = emptyList(),
         currentDueTimestamp: Long? = null,
     ): Long? {
+        // Guard against invalid non-positive intervals so a habit never loops with a 0 or negative cadence.
         val safeInterval = intervalValue.coerceAtLeast(1)
         val completedInstant = Instant.fromEpochMilliseconds(completedAtMillis)
         return when (intervalUnit) {
@@ -73,12 +104,14 @@ object HabitScheduler {
             }
 
             IntervalUnit.DAYS -> {
+                // Anchor day-based intervals to local midnight so completing at 11 PM still resets at 12 AM.
                 val completedDate = completedInstant.toLocalDateTime(timeZone).date
                 val nextDueDate = completedDate.plus(safeInterval, DateTimeUnit.DAY)
                 nextDueDate.atStartOfDayIn(timeZone).toEpochMilliseconds()
             }
 
             IntervalUnit.PRESCHEDULED -> {
+                // Taking maxOf avoids re-targeting the same slot on early completion and skips missed slots on late completion.
                 val anchorMillis = maxOf(completedAtMillis, currentDueTimestamp ?: completedAtMillis)
                 findNextScheduledSlot(
                     referenceMillis = anchorMillis,
@@ -93,6 +126,18 @@ object HabitScheduler {
         }
     }
 
+    /**
+     * Finds the earliest UTC epoch-millisecond slot matching [scheduledDays] and [scheduledTimes]
+     * in [timeZone] relative to [referenceMillis].
+     *
+     * @param referenceMillis Anchor instant in UTC epoch millis.
+     * @param includeExactMatch If `true`, a slot equal to [referenceMillis] qualifies (`>=`);
+     *   if `false`, only strictly future slots qualify (`>`).
+     * @param scheduledDays Allowed weekdays; returns `null` if empty.
+     * @param scheduledTimes Candidate local times of day; deduplicated and sorted chronologically.
+     * @param timeZone Local timezone used to project dates and times onto UTC instants.
+     * @return The next slot timestamp in UTC epoch millis, or `null` if no schedule is configured.
+     */
     fun findNextScheduledSlot(
         referenceMillis: Long,
         includeExactMatch: Boolean,
@@ -104,6 +149,7 @@ object HabitScheduler {
         val sortedTimes = scheduledTimes.distinct().sorted()
         val startDate = Instant.fromEpochMilliseconds(referenceMillis).toLocalDateTime(timeZone).date
 
+        // Scan 0..7 (8 days inclusive) so a single-day weekly schedule wraps cleanly to the same weekday next week.
         for (dayOffset in 0..7) {
             val candidateDate = startDate.plus(dayOffset, DateTimeUnit.DAY)
             if (candidateDate.dayOfWeek !in scheduledDays) continue
@@ -123,6 +169,16 @@ object HabitScheduler {
         return null
     }
 
+    /**
+     * Resolves the effective next-due timestamp for [habit] in [timeZone].
+     *
+     * Precedence:
+     * 1. Returns `null` immediately for [IntervalUnit.UNSCHEDULED] habits.
+     * 2. Uses persisted [Habit.nextDueTimestamp] when present.
+     * 3. Recomputes from [Habit.lastCompletedTimestamp] if `nextDueTimestamp` is missing.
+     * 4. Falls back to legacy V0.3 [Habit.lastCompletedEpochDay] for `DAYS` habits migrated
+     *    before V0.4 timestamp columns existed.
+     */
     fun resolveEffectiveNextDueTimestamp(
         habit: Habit,
         timeZone: TimeZone,
@@ -152,6 +208,13 @@ object HabitScheduler {
         return null
     }
 
+    /**
+     * Determines whether [habit] counts as completed for the active cycle at [nowMillis] in [timeZone].
+     *
+     * Unscheduled habits stay completed only for the current local calendar day. Scheduled and
+     * prescheduled habits remain completed strictly while `nowMillis < effectiveNextDue`, flipping
+     * back to due as soon as the clock reaches or passes the next-due boundary.
+     */
     fun isCompletedForCurrentCycle(
         habit: Habit,
         nowMillis: Long,
@@ -168,6 +231,15 @@ object HabitScheduler {
         return nowMillis < effectiveNextDue
     }
 
+    /**
+     * Formats a concise human-readable due-status badge for [habit] at [nowMillis] in [timeZone].
+     *
+     * - [IntervalUnit.PRESCHEDULED]: `"Due now"`, `"Due at H:MM AM/PM"` (same local day),
+     *   `"Next: Mon at H:MM AM/PM"` (subsequent local day), or `"Unscheduled"` if no slots exist.
+     * - [IntervalUnit.HOURS] / [IntervalUnit.DAYS]: `"Due now"`, `"Due in N minutes/hours"`,
+     *   `"Next due <Weekday>"` (1–6 days out), or `"Next due <Mon> <Day>"` (7+ days out).
+     * - [IntervalUnit.UNSCHEDULED]: `"Completed today"` or `"Unscheduled"`.
+     */
     fun formatDueStatusBadge(
         habit: Habit,
         nowMillis: Long,
@@ -182,6 +254,7 @@ object HabitScheduler {
         }
 
         if (habit.intervalUnit == IntervalUnit.PRESCHEDULED) {
+            // Fall back to computing the next slot from nowMillis if a prescheduled habit has no persisted nextDueTimestamp.
             val effectiveNextDue = resolveEffectiveNextDueTimestamp(habit, timeZone)
                 ?: findNextScheduledSlot(
                     referenceMillis = nowMillis,
@@ -214,6 +287,7 @@ object HabitScheduler {
         if (remainingMillis <= 0L) return "Due now"
 
         if (remainingMillis < MILLIS_PER_HOUR) {
+            // Ceiling division avoids displaying "Due in 0 minutes" when seconds still remain.
             val remainingMinutes = ((remainingMillis + MILLIS_PER_MINUTE - 1L) / MILLIS_PER_MINUTE)
                 .coerceAtLeast(1L)
             return if (remainingMinutes == 1L) {
@@ -223,6 +297,7 @@ object HabitScheduler {
             }
         }
 
+        // Ceiling division keeps countdowns conservative (e.g., 1h 15m displays as "Due in 2 hours").
         val remainingHours = (remainingMillis + MILLIS_PER_HOUR - 1L) / MILLIS_PER_HOUR
         if (remainingHours < 24L) {
             return if (remainingHours == 1L) {
@@ -236,6 +311,7 @@ object HabitScheduler {
         val dueDate = Instant.fromEpochMilliseconds(effectiveNextDue).toLocalDateTime(timeZone).date
         val daysUntilDue = nowDate.daysUntil(dueDate)
 
+        // Show weekday names within the upcoming week; switch to month + day beyond 6 days to prevent ambiguity.
         return if (daysUntilDue in 1..6) {
             "Next due ${dueDate.dayOfWeek.displayName()}"
         } else {
@@ -243,6 +319,10 @@ object HabitScheduler {
         }
     }
 
+    /**
+     * Formats a habit's cadence into a UI label (e.g., `"Daily"`, `"Every 3 days"`,
+     * `"Every 7 hours"`, or `"Weekdays • 8:00 AM, 8:00 PM"`). Clamps non-positive [intervalValue] to `1`.
+     */
     fun formatIntervalLabel(
         intervalValue: Int,
         intervalUnit: IntervalUnit,
@@ -258,6 +338,10 @@ object HabitScheduler {
         }
     }
 
+    /**
+     * Formats a `kotlinx.datetime` [LocalTime] into a 12-hour AM/PM string (e.g., `"12:00 AM"`, `"8:05 PM"`).
+     * Implemented manually without `java.time.format` to stay Kotlin Multiplatform-ready.
+     */
     fun formatLocalTime(time: LocalTime): String {
         val hour12 = when {
             time.hour == 0 -> 12
@@ -269,6 +353,10 @@ object HabitScheduler {
         return "$hour12:$minutePadded $period"
     }
 
+    /**
+     * Filters out soft-deleted habits and sorts remaining items deterministically for display:
+     * active/due habits first, then completed habits, breaking ties alphabetically by lowercase title and then [Habit.id].
+     */
     fun sortedForTime(
         habits: List<Habit>,
         nowMillis: Long,

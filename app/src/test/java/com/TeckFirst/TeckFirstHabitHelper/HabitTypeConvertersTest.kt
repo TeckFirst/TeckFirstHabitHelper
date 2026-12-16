@@ -8,6 +8,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/**
+ * Unit tests for [HabitTypeConverters] verifying lossless CSV round-tripping of [IntervalUnit],
+ * canonical weekday ordering for `Set<DayOfWeek>`, chronological deduplication for `List<LocalTime>`,
+ * and safe fallback when deserializing unrecognized enum strings.
+ */
 class HabitTypeConvertersTest {
 
     private val converters = HabitTypeConverters()

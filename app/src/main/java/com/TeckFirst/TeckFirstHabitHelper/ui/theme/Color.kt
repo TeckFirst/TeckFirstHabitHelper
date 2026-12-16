@@ -2,6 +2,7 @@ package com.TeckFirst.TeckFirstHabitHelper.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
+/** Material 3 color palette tokens for dark (`*80`) and light (`*40`) theme fallbacks. */
 val Purple80 = Color(0xFFD0BCFF)
 val PurpleGrey80 = Color(0xFFCCC2DC)
 val Pink80 = Color(0xFFEFB8C8)
