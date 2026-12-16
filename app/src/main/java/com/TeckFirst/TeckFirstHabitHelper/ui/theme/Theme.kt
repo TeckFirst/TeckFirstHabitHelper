@@ -32,6 +32,9 @@ private val LightColorScheme = lightColorScheme(
     */
 )
 
+/**
+ * Material 3 theme wrapper supporting system dark mode and Android 12+ dynamic color schemes.
+ */
 @Composable
 fun TeckFirstHebitHelperTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),

@@ -5,6 +5,12 @@ import com.TeckFirst.TeckFirstHabitHelper.domain.HabitRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
+/**
+ * Room-backed implementation of [HabitRepository].
+ *
+ * Adapts [HabitDao] entity rows to and from pure domain [Habit] models so the ViewModel
+ * and UI layers remain decoupled from Room.
+ */
 class RoomHabitRepository(
     private val habitDao: HabitDao,
 ) : HabitRepository {

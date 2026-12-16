@@ -21,6 +21,12 @@ import org.junit.Test
 import java.util.UUID
 import kotlin.time.ExperimentalTime
 
+/**
+ * Unit tests for [HabitViewModel] state transitions, CRUD workflows, dialog validation,
+ * soft-delete/Undo recovery, due-vs-completed sorting, cycle rollovers, and completion feedback.
+ *
+ * Injects a mutable fake clock and UTC timezone so every rollover boundary is deterministic.
+ */
 @OptIn(ExperimentalTime::class)
 class HabitViewModelTest {
 
@@ -29,6 +35,7 @@ class HabitViewModelTest {
 
     private val utc = TimeZone.UTC
 
+    /** Builds a UTC epoch-millisecond timestamp for readable fake-clock setup in tests. */
     private fun utcMillis(
         year: Int,
         month: Int,
@@ -366,6 +373,7 @@ class HabitViewModelTest {
 
     @Test
     fun togglingOffWhenPersistedCountIsZero_neverDropsBelowZeroAndClearsMessage() = runTest {
+        // Seed an edge-case completed habit whose persisted completedCount is already 0 to verify non-negative clamping.
         val nowMillis = utcMillis(2026, 6, 15, 12, 0)
         val habitId = UUID.randomUUID().toString()
         val repository = InMemoryHabitRepository(

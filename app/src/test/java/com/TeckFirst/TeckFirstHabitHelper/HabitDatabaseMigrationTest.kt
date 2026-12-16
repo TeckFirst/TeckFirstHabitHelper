@@ -12,10 +12,18 @@ import org.junit.Test
 import java.sql.Connection
 import java.sql.DriverManager
 
+/**
+ * Host-JVM SQLite verification of [HabitDatabase.MIGRATION_1_2].
+ *
+ * Creates an in-memory SQLite database matching the exact V1 (V0.3) Room schema, seeds active
+ * and soft-deleted rows, runs the production migration, and verifies both `PRAGMA table_info`
+ * metadata and preserved row data without needing an Android emulator.
+ */
 class HabitDatabaseMigrationTest {
 
     @Test
     fun migration1To2_preservesExistingHabitsAndDefaultsIntervalTo1Day() {
+        // Use an in-memory JDBC SQLite database so schema migration runs fast in local unit tests.
         DriverManager.getConnection("jdbc:sqlite::memory:").use { jdbcConnection ->
             jdbcConnection.createStatement().use { stmt ->
                 // Exact V1 (V0.3) Room schema for table `habits`
@@ -115,6 +123,7 @@ class HabitDatabaseMigrationTest {
         val defaultValue: String?,
     )
 
+    /** Minimal [SQLiteConnection] adapter bridging JVM JDBC into Room's `Migration.migrate(SQLiteConnection)`. */
     private class JdbcSQLiteConnection(
         private val connection: Connection,
     ) : SQLiteConnection {
@@ -122,6 +131,7 @@ class HabitDatabaseMigrationTest {
         override fun close() = connection.close()
     }
 
+    /** Executes DDL statements via `step()`; binding/column accessors are unused by `MIGRATION_1_2`. */
     private class JdbcExecOnlyStatement(
         private val connection: Connection,
         private val sql: String,

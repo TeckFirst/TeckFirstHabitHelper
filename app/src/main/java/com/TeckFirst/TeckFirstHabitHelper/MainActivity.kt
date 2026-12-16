@@ -64,6 +64,12 @@ import com.TeckFirst.TeckFirstHabitHelper.domain.IntervalUnit
 import kotlinx.coroutines.delay
 import kotlin.time.Duration.Companion.seconds
 
+/**
+ * Single-activity entry point for TeckFirst Habit Helper.
+ *
+ * Performs manual dependency wiring for the offline [HabitDatabase] singleton,
+ * [RoomHabitRepository], and [HabitViewModel] before hosting the Compose UI tree.
+ */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -85,6 +91,14 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/**
+ * Stateful screen route that binds [HabitViewModel] to the stateless [HabitTrackerScreen].
+ *
+ * Bridges Android lifecycle and side-effect concerns:
+ * - Refreshes due statuses on `ON_RESUME` (e.g., returning to the app after midnight).
+ * - Polls every 60 seconds while composed so hourly countdown badges stay current.
+ * - Coordinates the Undo snackbar with [HabitUiState.pendingUndoDelete].
+ */
 @Composable
 fun HabitTrackerRoute(
     habitViewModel: HabitViewModel,
@@ -94,6 +108,7 @@ fun HabitTrackerRoute(
     val snackbarHostState = remember { SnackbarHostState() }
     val lifecycleOwner = LocalLifecycleOwner.current
 
+    // Recompute cycle rollovers whenever the user returns to the foreground.
     DisposableEffect(lifecycleOwner, habitViewModel) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -106,6 +121,7 @@ fun HabitTrackerRoute(
         }
     }
 
+    // Periodic 60-second tick keeps minute/hour countdown badges and due rollovers live while the screen stays open.
     LaunchedEffect(habitViewModel) {
         while (true) {
             delay(60.seconds)
@@ -142,6 +158,13 @@ fun HabitTrackerRoute(
     )
 }
 
+/**
+ * Stateless Material 3 Habit Tracker screen rendered from [uiState].
+ *
+ * Displays either [EmptyHabitsState] or a scrollable `LazyColumn` containing the
+ * [TotalCompletionsCard], a "Due Now" section, a "Completed" section, and the
+ * optional [HabitEditorDialog].
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HabitTrackerScreen(
@@ -261,6 +284,10 @@ fun HabitTrackerScreen(
     }
 }
 
+/**
+ * Summary banner card highlighting cumulative lifetime completions and how many active habits
+ * are currently completed for their active cycle.
+ */
 @Composable
 fun TotalCompletionsCard(
     totalCompletions: Int,
@@ -303,6 +330,7 @@ fun TotalCompletionsCard(
     }
 }
 
+/** Section title separating "Due Now" and "Completed" habit groups in the list. */
 @Composable
 fun SectionHeader(
     title: String,
@@ -317,6 +345,7 @@ fun SectionHeader(
     )
 }
 
+/** Pill badge showing a habit's due status (highlighted in tertiary colors when [isDueNow]). */
 @Composable
 fun StatusBadge(
     text: String,
@@ -349,6 +378,10 @@ fun StatusBadge(
     }
 }
 
+/**
+ * Interactive card for a single habit displaying its completion checkbox, interval cadence,
+ * lifetime completion count, due-status badge, supportive completion banner, and Edit/Delete actions.
+ */
 @Composable
 fun HabitRowCard(
     habit: HabitItemUiState,
@@ -440,6 +473,7 @@ fun HabitRowCard(
     }
 }
 
+/** Onboarding placeholder shown when the user has no active habits. */
 @Composable
 fun EmptyHabitsState(
     onCreateHabitClick: () -> Unit,
@@ -470,6 +504,10 @@ fun EmptyHabitsState(
     }
 }
 
+/**
+ * Modal dialog for creating a new habit or editing an existing habit's title and repeating interval
+ * (`Hours` or `Days`), with live schedule preview and inline validation feedback.
+ */
 @Composable
 fun HabitEditorDialog(
     dialogState: HabitEditorDialogState,

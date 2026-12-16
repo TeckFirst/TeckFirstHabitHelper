@@ -15,9 +15,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.time.ExperimentalTime
 
+/**
+ * Unit tests for [HabitScheduler] covering hourly midnight crossovers, multi-day and daily
+ * local-midnight alignment, legacy V0.3 `lastCompletedEpochDay` migration fallbacks,
+ * unscheduled habits, and due-status/interval badge formatting.
+ */
 @OptIn(ExperimentalTime::class)
 class HabitSchedulerTest {
 
+    // Fixed UTC timezone keeps instant math deterministic regardless of the host machine's locale.
     private val utc = TimeZone.UTC
 
     @Test
@@ -113,6 +119,7 @@ class HabitSchedulerTest {
 
     @Test
     fun dailyInterval_1Day_resetsAtNextLocalMidnight() {
+        // Use a non-UTC zone (America/Denver) to confirm day rollovers anchor to local midnight, not UTC midnight.
         val zone = TimeZone.of("America/Denver")
         val completedAt = LocalDateTime(2026, 6, 15, 18, 0).toInstant(zone).toEpochMilliseconds()
         val expectedNextDue = LocalDate(2026, 6, 16).atStartOfDayIn(zone).toEpochMilliseconds()
@@ -148,6 +155,7 @@ class HabitSchedulerTest {
 
     @Test
     fun migratedLegacyHabit_withOnlyLastCompletedEpochDay_respectsDailyRollover() {
+        // Simulates a V0.3 row right after MIGRATION_1_2, before any V0.4 completion populates timestamp columns.
         val dayOne = LocalDate(2026, 6, 15)
         val migratedHabit = Habit(
             id = "legacy-1",
