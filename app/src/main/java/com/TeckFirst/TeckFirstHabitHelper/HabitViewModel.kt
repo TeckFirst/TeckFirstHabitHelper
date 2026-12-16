@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.datetime.DayOfWeek
+import kotlinx.datetime.LocalTime
 import kotlinx.datetime.TimeZone
 import java.util.UUID
 
@@ -53,8 +55,11 @@ class HabitViewModel(
                     draftTitle = "",
                     intervalValueInput = Habit.DEFAULT_INTERVAL_VALUE.toString(),
                     intervalUnit = Habit.DEFAULT_INTERVAL_UNIT,
+                    scheduledDays = Habit.DEFAULT_SCHEDULED_DAYS,
+                    scheduledTimes = Habit.DEFAULT_SCHEDULED_TIMES,
                     showTitleError = false,
                     showIntervalError = false,
+                    showScheduleError = false,
                 ),
             )
         }
@@ -73,8 +78,11 @@ class HabitViewModel(
                     } else {
                         habit.intervalUnit
                     },
+                    scheduledDays = habit.scheduledDays.ifEmpty { Habit.DEFAULT_SCHEDULED_DAYS },
+                    scheduledTimes = habit.scheduledTimes.ifEmpty { Habit.DEFAULT_SCHEDULED_TIMES },
                     showTitleError = false,
                     showIntervalError = false,
+                    showScheduleError = false,
                 ),
             )
         }
@@ -112,6 +120,72 @@ class HabitViewModel(
                 editorDialog = dialog.copy(
                     intervalUnit = newUnit,
                     showIntervalError = false,
+                    showScheduleError = false,
+                ),
+            )
+        }
+    }
+
+    fun onDialogToggleScheduledDay(day: DayOfWeek) {
+        _uiState.update { current ->
+            val dialog = current.editorDialog ?: return@update current
+            val updatedDays = if (day in dialog.scheduledDays) {
+                dialog.scheduledDays - day
+            } else {
+                dialog.scheduledDays + day
+            }
+            current.copy(
+                editorDialog = dialog.copy(
+                    scheduledDays = updatedDays,
+                    showScheduleError = false,
+                ),
+            )
+        }
+    }
+
+    fun onDialogScheduledDaysChange(days: Set<DayOfWeek>) {
+        _uiState.update { current ->
+            val dialog = current.editorDialog ?: return@update current
+            current.copy(
+                editorDialog = dialog.copy(
+                    scheduledDays = days,
+                    showScheduleError = false,
+                ),
+            )
+        }
+    }
+
+    fun onDialogScheduledTimesChange(times: List<LocalTime>) {
+        _uiState.update { current ->
+            val dialog = current.editorDialog ?: return@update current
+            current.copy(
+                editorDialog = dialog.copy(
+                    scheduledTimes = times.distinct().sorted(),
+                    showScheduleError = false,
+                ),
+            )
+        }
+    }
+
+    fun onDialogAddScheduledTime(time: LocalTime) {
+        _uiState.update { current ->
+            val dialog = current.editorDialog ?: return@update current
+            current.copy(
+                editorDialog = dialog.copy(
+                    scheduledTimes = (dialog.scheduledTimes + time).distinct().sorted(),
+                    showScheduleError = false,
+                ),
+            )
+        }
+    }
+
+    fun onDialogRemoveScheduledTime(time: LocalTime) {
+        _uiState.update { current ->
+            val dialog = current.editorDialog ?: return@update current
+            current.copy(
+                editorDialog = dialog.copy(
+                    scheduledTimes = dialog.scheduledTimes.filterNot { it == time },
+                    showScheduleError = false,
                 ),
             )
         }
@@ -128,15 +202,18 @@ class HabitViewModel(
         val trimmedTitle = dialog.draftTitle.trim()
         val parsedInterval = dialog.intervalValueInput.toIntOrNull()
         val isTitleInvalid = trimmedTitle.isEmpty()
-        val isIntervalInvalid = dialog.intervalUnit != IntervalUnit.UNSCHEDULED &&
+        val isIntervalInvalid = (dialog.intervalUnit == IntervalUnit.HOURS || dialog.intervalUnit == IntervalUnit.DAYS) &&
             (parsedInterval == null || parsedInterval < 1)
+        val isScheduleInvalid = dialog.intervalUnit == IntervalUnit.PRESCHEDULED &&
+            (dialog.scheduledDays.isEmpty() || dialog.scheduledTimes.isEmpty())
 
-        if (isTitleInvalid || isIntervalInvalid) {
+        if (isTitleInvalid || isIntervalInvalid || isScheduleInvalid) {
             _uiState.update { current ->
                 current.copy(
                     editorDialog = dialog.copy(
                         showTitleError = isTitleInvalid,
                         showIntervalError = isIntervalInvalid,
+                        showScheduleError = isScheduleInvalid,
                     ),
                 )
             }
@@ -144,11 +221,24 @@ class HabitViewModel(
         }
 
         val effectiveIntervalValue = parsedInterval ?: Habit.DEFAULT_INTERVAL_VALUE
+        val effectiveDays = if (dialog.intervalUnit == IntervalUnit.PRESCHEDULED) {
+            dialog.scheduledDays
+        } else {
+            emptySet()
+        }
+        val effectiveTimes = if (dialog.intervalUnit == IntervalUnit.PRESCHEDULED) {
+            dialog.scheduledTimes.distinct().sorted()
+        } else {
+            emptyList()
+        }
+
         if (dialog.habitId == null) {
             createHabit(
                 title = trimmedTitle,
                 intervalValue = effectiveIntervalValue,
                 intervalUnit = dialog.intervalUnit,
+                scheduledDays = effectiveDays,
+                scheduledTimes = effectiveTimes,
             )
         } else {
             updateHabit(
@@ -156,6 +246,8 @@ class HabitViewModel(
                 newTitle = trimmedTitle,
                 intervalValue = effectiveIntervalValue,
                 intervalUnit = dialog.intervalUnit,
+                scheduledDays = effectiveDays,
+                scheduledTimes = effectiveTimes,
             )
         }
         dismissHabitDialog()
@@ -165,26 +257,38 @@ class HabitViewModel(
         title: String,
         intervalValue: Int = Habit.DEFAULT_INTERVAL_VALUE,
         intervalUnit: IntervalUnit = Habit.DEFAULT_INTERVAL_UNIT,
+        scheduledDays: Set<DayOfWeek> = emptySet(),
+        scheduledTimes: List<LocalTime> = emptyList(),
     ) {
         val trimmed = title.trim()
         if (trimmed.isEmpty()) return
 
         val nowMillis = currentTimeMillisProvider()
+        val timeZone = timeZoneProvider()
         val safeIntervalValue = intervalValue.coerceAtLeast(1)
+        val normalizedTimes = scheduledTimes.distinct().sorted()
         val newHabit = Habit(
             id = idGenerator(),
             title = trimmed,
             intervalValue = safeIntervalValue,
             intervalUnit = intervalUnit,
+            scheduledDays = scheduledDays,
+            scheduledTimes = normalizedTimes,
             lastCompletedEpochDay = null,
             lastCompletedTimestamp = null,
-            nextDueTimestamp = HabitScheduler.calculateNextDueOnCreate(nowMillis, intervalUnit),
+            nextDueTimestamp = HabitScheduler.calculateNextDueOnCreate(
+                nowMillis = nowMillis,
+                intervalUnit = intervalUnit,
+                scheduledDays = scheduledDays,
+                scheduledTimes = normalizedTimes,
+                timeZone = timeZone,
+            ),
             completedCount = 0,
             updatedAt = nowMillis,
             isDeleted = false,
         )
         activeHabitsById = activeHabitsById + (newHabit.id to newHabit)
-        syncUiStateFromHabits(activeHabitsById.values.toList(), nowMillis)
+        syncUiStateFromHabits(activeHabitsById.values.toList(), nowMillis, timeZone)
         persistHabit(newHabit)
     }
 
@@ -193,6 +297,8 @@ class HabitViewModel(
         newTitle: String,
         intervalValue: Int,
         intervalUnit: IntervalUnit,
+        scheduledDays: Set<DayOfWeek> = emptySet(),
+        scheduledTimes: List<LocalTime> = emptyList(),
     ) {
         val trimmed = newTitle.trim()
         if (trimmed.isEmpty()) return
@@ -201,12 +307,23 @@ class HabitViewModel(
         val nowMillis = currentTimeMillisProvider()
         val timeZone = timeZoneProvider()
         val safeIntervalValue = intervalValue.coerceAtLeast(1)
+        val normalizedTimes = scheduledTimes.distinct().sorted()
         val scheduleChanged = existing.intervalValue != safeIntervalValue ||
-            existing.intervalUnit != intervalUnit
+            existing.intervalUnit != intervalUnit ||
+            existing.scheduledDays != scheduledDays ||
+            existing.scheduledTimes != normalizedTimes
 
         val recalculatedNextDue = if (scheduleChanged) {
             when {
                 intervalUnit == IntervalUnit.UNSCHEDULED -> null
+                intervalUnit == IntervalUnit.PRESCHEDULED -> HabitScheduler.calculateNextDueOnCreate(
+                    nowMillis = nowMillis,
+                    intervalUnit = intervalUnit,
+                    scheduledDays = scheduledDays,
+                    scheduledTimes = normalizedTimes,
+                    timeZone = timeZone,
+                )
+
                 existing.lastCompletedTimestamp != null -> HabitScheduler.calculateNextDueAfterCompletion(
                     completedAtMillis = existing.lastCompletedTimestamp,
                     intervalValue = safeIntervalValue,
@@ -235,6 +352,8 @@ class HabitViewModel(
             title = trimmed,
             intervalValue = safeIntervalValue,
             intervalUnit = intervalUnit,
+            scheduledDays = scheduledDays,
+            scheduledTimes = normalizedTimes,
             nextDueTimestamp = recalculatedNextDue,
             updatedAt = nowMillis,
         )
@@ -264,6 +383,9 @@ class HabitViewModel(
                     intervalValue = existing.intervalValue,
                     intervalUnit = existing.intervalUnit,
                     timeZone = timeZone,
+                    scheduledDays = existing.scheduledDays,
+                    scheduledTimes = existing.scheduledTimes,
+                    currentDueTimestamp = existing.nextDueTimestamp,
                 ),
                 completedCount = nextCount,
                 updatedAt = nowMillis,
@@ -272,7 +394,10 @@ class HabitViewModel(
             existing.copy(
                 lastCompletedEpochDay = null,
                 lastCompletedTimestamp = null,
-                nextDueTimestamp = HabitScheduler.calculateNextDueOnCreate(nowMillis, existing.intervalUnit),
+                nextDueTimestamp = when (existing.intervalUnit) {
+                    IntervalUnit.HOURS, IntervalUnit.DAYS, IntervalUnit.PRESCHEDULED -> nowMillis
+                    IntervalUnit.UNSCHEDULED -> null
+                },
                 completedCount = nextCount,
                 updatedAt = nowMillis,
             )
@@ -344,7 +469,14 @@ class HabitViewModel(
                     completedCount = habit.completedCount,
                     intervalValue = habit.intervalValue,
                     intervalUnit = habit.intervalUnit,
-                    intervalLabel = HabitScheduler.formatIntervalLabel(habit.intervalValue, habit.intervalUnit),
+                    scheduledDays = habit.scheduledDays,
+                    scheduledTimes = habit.scheduledTimes,
+                    intervalLabel = HabitScheduler.formatIntervalLabel(
+                        intervalValue = habit.intervalValue,
+                        intervalUnit = habit.intervalUnit,
+                        scheduledDays = habit.scheduledDays,
+                        scheduledTimes = habit.scheduledTimes,
+                    ),
                     dueStatusBadge = HabitScheduler.formatDueStatusBadge(habit, nowMillis, timeZone),
                     nextDueTimestamp = HabitScheduler.resolveEffectiveNextDueTimestamp(habit, timeZone),
                     completionMessage = if (completedForCycle) COMPLETION_MESSAGE else "",

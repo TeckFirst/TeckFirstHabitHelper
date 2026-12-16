@@ -3,11 +3,14 @@ package com.TeckFirst.TeckFirstHabitHelper.domain
 import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.DayOfWeek
 import kotlinx.datetime.LocalDate
+import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.LocalTime
 import kotlinx.datetime.Month
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.atStartOfDayIn
 import kotlinx.datetime.daysUntil
 import kotlinx.datetime.plus
+import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.ExperimentalTime
@@ -19,6 +22,15 @@ object HabitScheduler {
     private const val MILLIS_PER_MINUTE = 60_000L
     private const val MILLIS_PER_HOUR = 3_600_000L
 
+    private val WEEKDAYS = setOf(
+        DayOfWeek.MONDAY,
+        DayOfWeek.TUESDAY,
+        DayOfWeek.WEDNESDAY,
+        DayOfWeek.THURSDAY,
+        DayOfWeek.FRIDAY,
+    )
+    private val WEEKENDS = setOf(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY)
+
     fun epochDayFor(timestampMillis: Long, timeZone: TimeZone): Long =
         Instant.fromEpochMilliseconds(timestampMillis)
             .toLocalDateTime(timeZone)
@@ -28,8 +40,19 @@ object HabitScheduler {
     fun calculateNextDueOnCreate(
         nowMillis: Long,
         intervalUnit: IntervalUnit,
+        scheduledDays: Set<DayOfWeek> = emptySet(),
+        scheduledTimes: List<LocalTime> = emptyList(),
+        timeZone: TimeZone = TimeZone.UTC,
     ): Long? = when (intervalUnit) {
         IntervalUnit.HOURS, IntervalUnit.DAYS -> nowMillis
+        IntervalUnit.PRESCHEDULED -> findNextScheduledSlot(
+            referenceMillis = nowMillis,
+            includeExactMatch = true,
+            scheduledDays = scheduledDays,
+            scheduledTimes = scheduledTimes,
+            timeZone = timeZone,
+        )
+
         IntervalUnit.UNSCHEDULED -> null
     }
 
@@ -38,6 +61,9 @@ object HabitScheduler {
         intervalValue: Int,
         intervalUnit: IntervalUnit,
         timeZone: TimeZone,
+        scheduledDays: Set<DayOfWeek> = emptySet(),
+        scheduledTimes: List<LocalTime> = emptyList(),
+        currentDueTimestamp: Long? = null,
     ): Long? {
         val safeInterval = intervalValue.coerceAtLeast(1)
         val completedInstant = Instant.fromEpochMilliseconds(completedAtMillis)
@@ -52,8 +78,49 @@ object HabitScheduler {
                 nextDueDate.atStartOfDayIn(timeZone).toEpochMilliseconds()
             }
 
+            IntervalUnit.PRESCHEDULED -> {
+                val anchorMillis = maxOf(completedAtMillis, currentDueTimestamp ?: completedAtMillis)
+                findNextScheduledSlot(
+                    referenceMillis = anchorMillis,
+                    includeExactMatch = false,
+                    scheduledDays = scheduledDays,
+                    scheduledTimes = scheduledTimes,
+                    timeZone = timeZone,
+                )
+            }
+
             IntervalUnit.UNSCHEDULED -> null
         }
+    }
+
+    fun findNextScheduledSlot(
+        referenceMillis: Long,
+        includeExactMatch: Boolean,
+        scheduledDays: Set<DayOfWeek>,
+        scheduledTimes: List<LocalTime>,
+        timeZone: TimeZone,
+    ): Long? {
+        if (scheduledDays.isEmpty() || scheduledTimes.isEmpty()) return null
+        val sortedTimes = scheduledTimes.distinct().sorted()
+        val startDate = Instant.fromEpochMilliseconds(referenceMillis).toLocalDateTime(timeZone).date
+
+        for (dayOffset in 0..7) {
+            val candidateDate = startDate.plus(dayOffset, DateTimeUnit.DAY)
+            if (candidateDate.dayOfWeek !in scheduledDays) continue
+
+            for (time in sortedTimes) {
+                val slotMillis = LocalDateTime(candidateDate, time)
+                    .toInstant(timeZone)
+                    .toEpochMilliseconds()
+                val matches = if (includeExactMatch) {
+                    slotMillis >= referenceMillis
+                } else {
+                    slotMillis > referenceMillis
+                }
+                if (matches) return slotMillis
+            }
+        }
+        return null
     }
 
     fun resolveEffectiveNextDueTimestamp(
@@ -61,7 +128,7 @@ object HabitScheduler {
         timeZone: TimeZone,
     ): Long? {
         if (habit.intervalUnit == IntervalUnit.UNSCHEDULED) return null
-        if (habit.nextDueTimestamp != null) return habit.nextDueTimestamp
+        habit.nextDueTimestamp?.let { return it }
 
         if (habit.lastCompletedTimestamp != null) {
             return calculateNextDueAfterCompletion(
@@ -69,6 +136,8 @@ object HabitScheduler {
                 intervalValue = habit.intervalValue,
                 intervalUnit = habit.intervalUnit,
                 timeZone = timeZone,
+                scheduledDays = habit.scheduledDays,
+                scheduledTimes = habit.scheduledTimes,
             )
         }
 
@@ -112,6 +181,30 @@ object HabitScheduler {
             }
         }
 
+        if (habit.intervalUnit == IntervalUnit.PRESCHEDULED) {
+            val effectiveNextDue = resolveEffectiveNextDueTimestamp(habit, timeZone)
+                ?: findNextScheduledSlot(
+                    referenceMillis = nowMillis,
+                    includeExactMatch = true,
+                    scheduledDays = habit.scheduledDays,
+                    scheduledTimes = habit.scheduledTimes,
+                    timeZone = timeZone,
+                )
+                ?: return "Unscheduled"
+
+            if (nowMillis >= effectiveNextDue) return "Due now"
+
+            val nowDate = Instant.fromEpochMilliseconds(nowMillis).toLocalDateTime(timeZone).date
+            val dueDateTime = Instant.fromEpochMilliseconds(effectiveNextDue).toLocalDateTime(timeZone)
+            val formattedTime = formatLocalTime(dueDateTime.time)
+
+            return if (dueDateTime.date == nowDate) {
+                "Due at $formattedTime"
+            } else {
+                "Next: ${dueDateTime.date.dayOfWeek.shortName()} at $formattedTime"
+            }
+        }
+
         if (!isCompletedForCurrentCycle(habit, nowMillis, timeZone)) {
             return "Due now"
         }
@@ -150,13 +243,30 @@ object HabitScheduler {
         }
     }
 
-    fun formatIntervalLabel(intervalValue: Int, intervalUnit: IntervalUnit): String {
+    fun formatIntervalLabel(
+        intervalValue: Int,
+        intervalUnit: IntervalUnit,
+        scheduledDays: Set<DayOfWeek> = emptySet(),
+        scheduledTimes: List<LocalTime> = emptyList(),
+    ): String {
         val safeValue = intervalValue.coerceAtLeast(1)
         return when (intervalUnit) {
             IntervalUnit.DAYS -> if (safeValue == 1) "Daily" else "Every $safeValue days"
             IntervalUnit.HOURS -> if (safeValue == 1) "Every 1 hour" else "Every $safeValue hours"
+            IntervalUnit.PRESCHEDULED -> formatPrescheduledLabel(scheduledDays, scheduledTimes)
             IntervalUnit.UNSCHEDULED -> "Unscheduled"
         }
+    }
+
+    fun formatLocalTime(time: LocalTime): String {
+        val hour12 = when {
+            time.hour == 0 -> 12
+            time.hour > 12 -> time.hour - 12
+            else -> time.hour
+        }
+        val minutePadded = time.minute.toString().padStart(2, '0')
+        val period = if (time.hour < 12) "AM" else "PM"
+        return "$hour12:$minutePadded $period"
     }
 
     fun sortedForTime(
@@ -172,6 +282,31 @@ object HabitScheduler {
                     .thenBy { it.id },
             )
 
+    private fun formatPrescheduledLabel(
+        scheduledDays: Set<DayOfWeek>,
+        scheduledTimes: List<LocalTime>,
+    ): String {
+        val daysSummary = when {
+            scheduledDays.size == DayOfWeek.entries.size -> "Daily"
+            scheduledDays == WEEKDAYS -> "Weekdays"
+            scheduledDays == WEEKENDS -> "Weekends"
+            scheduledDays.isEmpty() -> "No days"
+            else -> DayOfWeek.entries
+                .filter { it in scheduledDays }
+                .joinToString(", ") { it.shortName() }
+        }
+        val timesSummary = scheduledTimes
+            .distinct()
+            .sorted()
+            .joinToString(", ") { formatLocalTime(it) }
+
+        return if (timesSummary.isEmpty()) {
+            daysSummary
+        } else {
+            "$daysSummary • $timesSummary"
+        }
+    }
+
     private fun DayOfWeek.displayName(): String = when (this) {
         DayOfWeek.MONDAY -> "Monday"
         DayOfWeek.TUESDAY -> "Tuesday"
@@ -180,6 +315,16 @@ object HabitScheduler {
         DayOfWeek.FRIDAY -> "Friday"
         DayOfWeek.SATURDAY -> "Saturday"
         DayOfWeek.SUNDAY -> "Sunday"
+    }
+
+    private fun DayOfWeek.shortName(): String = when (this) {
+        DayOfWeek.MONDAY -> "Mon"
+        DayOfWeek.TUESDAY -> "Tue"
+        DayOfWeek.WEDNESDAY -> "Wed"
+        DayOfWeek.THURSDAY -> "Thu"
+        DayOfWeek.FRIDAY -> "Fri"
+        DayOfWeek.SATURDAY -> "Sat"
+        DayOfWeek.SUNDAY -> "Sun"
     }
 
     private fun Month.shortName(): String = when (this) {

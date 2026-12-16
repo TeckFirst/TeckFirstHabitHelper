@@ -5,6 +5,8 @@ import androidx.room.Entity
 import androidx.room.PrimaryKey
 import com.TeckFirst.TeckFirstHabitHelper.domain.Habit
 import com.TeckFirst.TeckFirstHabitHelper.domain.IntervalUnit
+import kotlinx.datetime.DayOfWeek
+import kotlinx.datetime.LocalTime
 import java.util.UUID
 
 @Entity(tableName = "habits")
@@ -22,6 +24,10 @@ data class HabitEntity(
     val intervalUnit: IntervalUnit = Habit.DEFAULT_INTERVAL_UNIT,
     val lastCompletedTimestamp: Long? = null,
     val nextDueTimestamp: Long? = null,
+    @ColumnInfo(defaultValue = "")
+    val scheduledDays: Set<DayOfWeek> = emptySet(),
+    @ColumnInfo(defaultValue = "")
+    val scheduledTimes: List<LocalTime> = emptyList(),
 )
 
 fun HabitEntity.toDomain(): Habit = Habit(
@@ -29,6 +35,8 @@ fun HabitEntity.toDomain(): Habit = Habit(
     title = title,
     intervalValue = intervalValue,
     intervalUnit = intervalUnit,
+    scheduledDays = scheduledDays,
+    scheduledTimes = scheduledTimes,
     lastCompletedEpochDay = lastCompletedEpochDay,
     lastCompletedTimestamp = lastCompletedTimestamp,
     nextDueTimestamp = nextDueTimestamp,
@@ -48,4 +56,6 @@ fun Habit.toEntity(): HabitEntity = HabitEntity(
     intervalUnit = intervalUnit,
     lastCompletedTimestamp = lastCompletedTimestamp,
     nextDueTimestamp = nextDueTimestamp,
+    scheduledDays = scheduledDays,
+    scheduledTimes = scheduledTimes,
 )

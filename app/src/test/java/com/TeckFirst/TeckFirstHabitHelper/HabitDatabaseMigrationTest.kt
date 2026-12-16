@@ -109,6 +109,109 @@ class HabitDatabaseMigrationTest {
         }
     }
 
+    @Test
+    fun migration2To3_preservesExistingV04HabitsAndDefaultsScheduledColumns() {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { jdbcConnection ->
+            jdbcConnection.createStatement().use { stmt ->
+                // Exact V2 (V0.4) Room schema for table `habits`
+                stmt.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS `habits` (
+                        `id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `lastCompletedEpochDay` INTEGER,
+                        `completedCount` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `isDeleted` INTEGER NOT NULL,
+                        `intervalValue` INTEGER NOT NULL DEFAULT 1,
+                        `intervalUnit` TEXT NOT NULL DEFAULT 'DAYS',
+                        `lastCompletedTimestamp` INTEGER,
+                        `nextDueTimestamp` INTEGER,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+
+                // Seed V0.4 habits (a 3-day habit and a 7-hour habit)
+                stmt.execute(
+                    """
+                    INSERT INTO habits (
+                        id, title, lastCompletedEpochDay, completedCount, updatedAt, isDeleted,
+                        intervalValue, intervalUnit, lastCompletedTimestamp, nextDueTimestamp
+                    ) VALUES (
+                        'uuid-days', 'Strength Training', 20619, 6, 1781500000000, 0,
+                        3, 'DAYS', 1781500000000, 1781740800000
+                    )
+                    """.trimIndent(),
+                )
+                stmt.execute(
+                    """
+                    INSERT INTO habits (
+                        id, title, lastCompletedEpochDay, completedCount, updatedAt, isDeleted,
+                        intervalValue, intervalUnit, lastCompletedTimestamp, nextDueTimestamp
+                    ) VALUES (
+                        'uuid-hours', 'Hydrate', 20619, 14, 1781510000000, 0,
+                        7, 'HOURS', 1781510000000, 1781535200000
+                    )
+                    """.trimIndent(),
+                )
+            }
+
+            // Execute Room's real MIGRATION_2_3
+            HabitDatabase.MIGRATION_2_3.migrate(JdbcSQLiteConnection(jdbcConnection))
+
+            // Verify new V3 schema columns, nullability, and SQLite defaults
+            val columns = mutableMapOf<String, ColumnSpec>()
+            jdbcConnection.createStatement().use { stmt ->
+                stmt.executeQuery("PRAGMA table_info(habits)").use { rs ->
+                    while (rs.next()) {
+                        columns[rs.getString("name")] = ColumnSpec(
+                            type = rs.getString("type"),
+                            notNull = rs.getInt("notnull") == 1,
+                            defaultValue = rs.getString("dflt_value"),
+                        )
+                    }
+                }
+            }
+            assertEquals(ColumnSpec("TEXT", notNull = true, defaultValue = "''"), columns["scheduledDays"])
+            assertEquals(ColumnSpec("TEXT", notNull = true, defaultValue = "''"), columns["scheduledTimes"])
+
+            // Verify existing rows and V0.4 fields are intact with empty schedule defaults
+            jdbcConnection.createStatement().use { stmt ->
+                stmt.executeQuery(
+                    """
+                    SELECT id, title, intervalValue, intervalUnit, completedCount,
+                           lastCompletedTimestamp, nextDueTimestamp, scheduledDays, scheduledTimes
+                    FROM habits
+                    ORDER BY id ASC
+                    """.trimIndent(),
+                ).use { rs ->
+                    assertTrue(rs.next())
+                    assertEquals("uuid-days", rs.getString("id"))
+                    assertEquals("Strength Training", rs.getString("title"))
+                    assertEquals(3, rs.getInt("intervalValue"))
+                    assertEquals(IntervalUnit.DAYS.name, rs.getString("intervalUnit"))
+                    assertEquals(6, rs.getInt("completedCount"))
+                    assertEquals(1781500000000L, rs.getLong("lastCompletedTimestamp"))
+                    assertEquals(1781740800000L, rs.getLong("nextDueTimestamp"))
+                    assertEquals("", rs.getString("scheduledDays"))
+                    assertEquals("", rs.getString("scheduledTimes"))
+
+                    assertTrue(rs.next())
+                    assertEquals("uuid-hours", rs.getString("id"))
+                    assertEquals("Hydrate", rs.getString("title"))
+                    assertEquals(7, rs.getInt("intervalValue"))
+                    assertEquals(IntervalUnit.HOURS.name, rs.getString("intervalUnit"))
+                    assertEquals(14, rs.getInt("completedCount"))
+                    assertEquals("", rs.getString("scheduledDays"))
+                    assertEquals("", rs.getString("scheduledTimes"))
+
+                    assertFalse(rs.next())
+                }
+            }
+        }
+    }
+
     private data class ColumnSpec(
         val type: String,
         val notNull: Boolean,

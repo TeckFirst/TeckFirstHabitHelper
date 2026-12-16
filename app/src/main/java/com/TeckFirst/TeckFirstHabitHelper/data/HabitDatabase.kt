@@ -12,7 +12,7 @@ import androidx.sqlite.execSQL
 
 @Database(
     entities = [HabitEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 @TypeConverters(HabitTypeConverters::class)
@@ -30,19 +30,13 @@ abstract class HabitDatabase : RoomDatabase() {
             "ALTER TABLE habits ADD COLUMN nextDueTimestamp INTEGER",
         )
 
-        val MIGRATION_1_2: Migration = object : Migration(1, 2) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                MIGRATION_1_2_STATEMENTS.forEach { sql ->
-                    db.execSQL(sql)
-                }
-            }
+        private val MIGRATION_2_3_STATEMENTS = listOf(
+            "ALTER TABLE habits ADD COLUMN scheduledDays TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE habits ADD COLUMN scheduledTimes TEXT NOT NULL DEFAULT ''",
+        )
 
-            override fun migrate(connection: SQLiteConnection) {
-                MIGRATION_1_2_STATEMENTS.forEach { sql ->
-                    connection.execSQL(sql)
-                }
-            }
-        }
+        val MIGRATION_1_2: Migration = sqlMigration(1, 2, MIGRATION_1_2_STATEMENTS)
+        val MIGRATION_2_3: Migration = sqlMigration(2, 3, MIGRATION_2_3_STATEMENTS)
 
         @Volatile
         private var instance: HabitDatabase? = null
@@ -54,9 +48,23 @@ abstract class HabitDatabase : RoomDatabase() {
                     HabitDatabase::class.java,
                     DATABASE_NAME,
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { instance = it }
+            }
+        }
+
+        private fun sqlMigration(
+            startVersion: Int,
+            endVersion: Int,
+            statements: List<String>,
+        ): Migration = object : Migration(startVersion, endVersion) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                statements.forEach { sql -> db.execSQL(sql) }
+            }
+
+            override fun migrate(connection: SQLiteConnection) {
+                statements.forEach { sql -> connection.execSQL(sql) }
             }
         }
     }
