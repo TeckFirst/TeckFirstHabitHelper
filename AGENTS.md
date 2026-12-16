@@ -45,3 +45,8 @@ Build strictly in **0.1 incremental releases**. Do **not** scaffold future-versi
 - Propose focused, incremental diffs aligned with the active `0.x` version milestone.
 - Prefer simple, readable, idiomatic Kotlin over over-engineered abstractions.
 - When introducing a new dependency, check `gradle/libs.versions.toml` first and use version catalog aliases.
+
+## Code Comments
+- Add clear KDoc (`/** ... */`) to public classes, interfaces, data models, ViewModels, DAOs, and non-trivial functions explaining purpose, contracts, and edge cases.
+- Use concise `//` inline comments only for non-obvious intent, domain rules, scheduling/rollover edge cases, or test assumptions—avoid line-by-line comments that merely restate code.
+- Keep comments accurate when modifying existing code, and avoid unrelated edits to untouched code solely for commenting unless requested.

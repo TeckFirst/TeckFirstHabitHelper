@@ -9,6 +9,19 @@ import kotlinx.datetime.DayOfWeek
 import kotlinx.datetime.LocalTime
 import java.util.UUID
 
+/**
+ * Room database entity persisted in the `habits` table (schema version 3).
+ *
+ * Kept separate from the domain [Habit] model so Room annotations do not leak into
+ * platform-agnostic domain code. `@ColumnInfo(defaultValue = ...)` values must stay
+ * aligned with [HabitDatabase.MIGRATION_1_2] and [HabitDatabase.MIGRATION_2_3] so Room's
+ * post-migration schema validation succeeds.
+ *
+ * @property id UUID string primary key instead of auto-increment integer to support future cross-device sync.
+ * @property isDeleted Soft-delete flag (`0` = active, `1` = deleted) used for Undo and future tombstone sync.
+ * @property scheduledDays Comma-delimited weekday names converted via [HabitTypeConverters] (empty for non-prescheduled rows).
+ * @property scheduledTimes Comma-delimited `HH:mm` times converted via [HabitTypeConverters] (empty for non-prescheduled rows).
+ */
 @Entity(tableName = "habits")
 data class HabitEntity(
     @PrimaryKey
@@ -18,18 +31,21 @@ data class HabitEntity(
     val completedCount: Int = 0,
     val updatedAt: Long,
     val isDeleted: Boolean = false,
+    // Defaults match MIGRATION_1_2 so migrated V1 daily rows seamlessly become "Every 1 day".
     @ColumnInfo(defaultValue = "1")
     val intervalValue: Int = Habit.DEFAULT_INTERVAL_VALUE,
     @ColumnInfo(defaultValue = "DAYS")
     val intervalUnit: IntervalUnit = Habit.DEFAULT_INTERVAL_UNIT,
     val lastCompletedTimestamp: Long? = null,
     val nextDueTimestamp: Long? = null,
+    // Empty-string defaults match MIGRATION_2_3 so pre-V0.5 interval rows deserialize to empty collections.
     @ColumnInfo(defaultValue = "")
     val scheduledDays: Set<DayOfWeek> = emptySet(),
     @ColumnInfo(defaultValue = "")
     val scheduledTimes: List<LocalTime> = emptyList(),
 )
 
+/** Maps this Room [HabitEntity] row into the pure domain [Habit] model. */
 fun HabitEntity.toDomain(): Habit = Habit(
     id = id,
     title = title,
@@ -45,6 +61,7 @@ fun HabitEntity.toDomain(): Habit = Habit(
     isDeleted = isDeleted,
 )
 
+/** Maps a pure domain [Habit] model into a Room [HabitEntity] row for persistence. */
 fun Habit.toEntity(): HabitEntity = HabitEntity(
     id = id,
     title = title,

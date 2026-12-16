@@ -76,6 +76,12 @@ import kotlinx.datetime.DayOfWeek
 import kotlinx.datetime.LocalTime
 import kotlin.time.Duration.Companion.seconds
 
+/**
+ * Single-activity entry point for TeckFirst Habit Helper.
+ *
+ * Performs manual dependency wiring for the offline [HabitDatabase] singleton,
+ * [RoomHabitRepository], and [HabitViewModel] before hosting the Compose UI tree.
+ */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -97,6 +103,14 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/**
+ * Stateful screen route binding [HabitViewModel] to the stateless [HabitTrackerScreen].
+ *
+ * Bridges Android lifecycle and side-effect concerns:
+ * - Refreshes due statuses on `ON_RESUME` (e.g., returning after midnight or a scheduled time slot).
+ * - Polls every 60 seconds while composed so countdown and prescheduled badges update automatically.
+ * - Coordinates the Undo snackbar with [HabitUiState.pendingUndoDelete].
+ */
 @Composable
 fun HabitTrackerRoute(
     habitViewModel: HabitViewModel,
@@ -106,6 +120,7 @@ fun HabitTrackerRoute(
     val snackbarHostState = remember { SnackbarHostState() }
     val lifecycleOwner = LocalLifecycleOwner.current
 
+    // Recompute cycle rollovers whenever the user returns to the foreground.
     DisposableEffect(lifecycleOwner, habitViewModel) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -118,6 +133,7 @@ fun HabitTrackerRoute(
         }
     }
 
+    // Periodic 60-second tick keeps countdowns and prescheduled slot transitions live while the screen stays open.
     LaunchedEffect(habitViewModel) {
         while (true) {
             delay(60.seconds)
@@ -158,6 +174,13 @@ fun HabitTrackerRoute(
     )
 }
 
+/**
+ * Stateless Material 3 Habit Tracker screen rendered from [uiState].
+ *
+ * Displays either [EmptyHabitsState] or a scrollable `LazyColumn` containing
+ * [TotalCompletionsCard], a "Due Now" section, a "Completed" section, and the
+ * optional [HabitEditorDialog].
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HabitTrackerScreen(
@@ -285,6 +308,10 @@ fun HabitTrackerScreen(
     }
 }
 
+/**
+ * Summary banner card highlighting cumulative lifetime completions and how many active habits
+ * are currently completed for their active cycle.
+ */
 @Composable
 fun TotalCompletionsCard(
     totalCompletions: Int,
@@ -327,6 +354,7 @@ fun TotalCompletionsCard(
     }
 }
 
+/** Section title separating "Due Now" and "Completed" habit groups in the list. */
 @Composable
 fun SectionHeader(
     title: String,
@@ -341,6 +369,7 @@ fun SectionHeader(
     )
 }
 
+/** Pill badge showing a habit's due status (accented in tertiary colors when [isDueNow]). */
 @Composable
 fun StatusBadge(
     text: String,
@@ -373,6 +402,10 @@ fun StatusBadge(
     }
 }
 
+/**
+ * Interactive card for a single habit displaying its completion checkbox, cadence/schedule label,
+ * lifetime completion count, due-status badge, supportive completion banner, and Edit/Delete actions.
+ */
 @Composable
 fun HabitRowCard(
     habit: HabitItemUiState,
@@ -464,6 +497,7 @@ fun HabitRowCard(
     }
 }
 
+/** Onboarding placeholder shown when the user has no active habits. */
 @Composable
 fun EmptyHabitsState(
     onCreateHabitClick: () -> Unit,
@@ -494,6 +528,11 @@ fun EmptyHabitsState(
     }
 }
 
+/**
+ * Modal dialog for creating or editing a habit across `Days`, `Hours`, and `Scheduled`
+ * (prescheduled weekdays + multiple time-of-day chips via Material 3 `TimePicker`) modes,
+ * with live schedule preview and inline validation feedback.
+ */
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun HabitEditorDialog(
@@ -721,6 +760,7 @@ fun HabitEditorDialog(
     )
 
     if (showTimePicker) {
+        // Default first time slot to 8:00 AM and subsequent slots to 6:00 PM for quick morning/evening setup.
         val defaultHour = if (dialogState.scheduledTimes.isEmpty()) 8 else 18
         val timePickerState = rememberTimePickerState(
             initialHour = defaultHour,

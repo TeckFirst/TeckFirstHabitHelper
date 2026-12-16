@@ -22,8 +22,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.UUID
 
+/**
+ * Unit tests for [RoomHabitRepository], [HabitEntity] defaults, and domain/entity mappers.
+ *
+ * Uses a lightweight [FakeHabitDao] in place of SQLite to verify active-habit filtering,
+ * `updatedAt` ordering, soft-delete lookup via `getHabitById`, and lossless field mapping.
+ */
 class RoomHabitRepositoryTest {
 
+    // Mirrors HabitDao's SQL clauses (WHERE isDeleted = 0 ORDER BY updatedAt DESC) in memory.
     private class FakeHabitDao : HabitDao {
         private val entities = MutableStateFlow<Map<String, HabitEntity>>(emptyMap())
 

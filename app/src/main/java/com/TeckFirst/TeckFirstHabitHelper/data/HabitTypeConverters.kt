@@ -5,15 +5,28 @@ import com.TeckFirst.TeckFirstHabitHelper.domain.IntervalUnit
 import kotlinx.datetime.DayOfWeek
 import kotlinx.datetime.LocalTime
 
+/**
+ * Room type converters bridging domain enums and `kotlinx.datetime` schedule collections
+ * to deterministic, human-readable SQLite `TEXT` columns.
+ */
 class HabitTypeConverters {
 
+    /** Serializes [IntervalUnit] using its enum name for stable SQLite storage. */
     @TypeConverter
     fun fromIntervalUnit(unit: IntervalUnit): String = unit.name
 
+    /**
+     * Deserializes a stored [IntervalUnit] name, falling back to [IntervalUnit.DAYS] if an
+     * unrecognized value is encountered (e.g., after a downgrade) rather than crashing reads.
+     */
     @TypeConverter
     fun toIntervalUnit(value: String): IntervalUnit =
         IntervalUnit.entries.firstOrNull { it.name == value } ?: IntervalUnit.DAYS
 
+    /**
+     * Serializes a set of [DayOfWeek] values in canonical Monday..Sunday order (e.g., `"MONDAY,WEDNESDAY,FRIDAY"`).
+     * Returns `""` when empty to align with `MIGRATION_2_3`'s default value.
+     */
     @TypeConverter
     fun fromDayOfWeekSet(days: Set<DayOfWeek>): String {
         if (days.isEmpty()) return ""
@@ -22,6 +35,10 @@ class HabitTypeConverters {
             .joinToString(separator = ",") { it.name }
     }
 
+    /**
+     * Parses a comma-separated list of [DayOfWeek] names into a [LinkedHashSet], silently skipping
+     * blank or unknown tokens for forward compatibility.
+     */
     @TypeConverter
     fun toDayOfWeekSet(value: String): Set<DayOfWeek> {
         if (value.isBlank()) return emptySet()
@@ -34,6 +51,10 @@ class HabitTypeConverters {
             .toCollection(LinkedHashSet())
     }
 
+    /**
+     * Serializes [LocalTime] entries as deduplicated, chronologically sorted 24-hour `HH:mm` CSV
+     * (e.g., `"08:00,20:30"`). Returns `""` when empty to match `MIGRATION_2_3`.
+     */
     @TypeConverter
     fun fromLocalTimeList(times: List<LocalTime>): String {
         if (times.isEmpty()) return ""
@@ -47,6 +68,10 @@ class HabitTypeConverters {
             }
     }
 
+    /**
+     * Parses a comma-separated list of ISO `LocalTime` tokens (`HH:mm`), ignoring malformed entries
+     * and returning a deduplicated, chronologically sorted list.
+     */
     @TypeConverter
     fun toLocalTimeList(value: String): List<LocalTime> {
         if (value.isBlank()) return emptyList()
