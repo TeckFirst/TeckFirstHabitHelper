@@ -23,6 +23,8 @@ import kotlinx.datetime.LocalTime
  * @property completedCount Cumulative lifetime completion count preserved across cycle rollovers.
  * @property updatedAt Last modification timestamp in epoch millis, used for ordering and future sync conflict resolution.
  * @property isDeleted Soft-delete tombstone flag; deleted habits are hidden from active queries but kept for Undo/sync.
+ * @property isReminderEnabled When `true`, local motivational reminders are scheduled for this habit's due cycles.
+ * @property customReminderMessage Optional user-authored reminder text; falls back to encouraging default copy when null/blank.
  */
 data class Habit(
     val id: String,
@@ -37,6 +39,8 @@ data class Habit(
     val completedCount: Int = 0,
     val updatedAt: Long = 0L,
     val isDeleted: Boolean = false,
+    val isReminderEnabled: Boolean = false,
+    val customReminderMessage: String? = null,
 ) {
     /**
      * Returns `true` if this habit's [lastCompletedEpochDay] matches [epochDay].

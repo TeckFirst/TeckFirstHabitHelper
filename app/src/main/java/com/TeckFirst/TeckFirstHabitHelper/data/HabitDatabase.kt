@@ -19,10 +19,11 @@ import androidx.sqlite.execSQL
  *   `lastCompletedTimestamp`, `nextDueTimestamp`) via [MIGRATION_1_2].
  * - **v3 (V0.5):** Adds prescheduled day/time columns (`scheduledDays`, `scheduledTimes`) via [MIGRATION_2_3].
  * - **v4 (V0.6):** Adds the append-only `habit_completion_logs` event table via [MIGRATION_3_4].
+ * - **v5 (V0.7):** Adds per-habit reminder settings (`isReminderEnabled`, `customReminderMessage`) via [MIGRATION_4_5].
  */
 @Database(
     entities = [HabitEntity::class, HabitCompletionLogEntity::class],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 @TypeConverters(HabitTypeConverters::class)
@@ -67,6 +68,11 @@ abstract class HabitDatabase : RoomDatabase() {
             "CREATE INDEX IF NOT EXISTS `index_habit_completion_logs_habitId_actualActionTimestamp` ON `habit_completion_logs` (`habitId`, `actualActionTimestamp`)",
         )
 
+        private val MIGRATION_4_5_STATEMENTS = listOf(
+            "ALTER TABLE habits ADD COLUMN isReminderEnabled INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE habits ADD COLUMN customReminderMessage TEXT",
+        )
+
         /** Non-destructive v1 -> v2 migration defaulting legacy V0.2/V0.3 rows to `"Every 1 day"`. */
         val MIGRATION_1_2: Migration = sqlMigration(1, 2, MIGRATION_1_2_STATEMENTS)
 
@@ -75,6 +81,9 @@ abstract class HabitDatabase : RoomDatabase() {
 
         /** Non-destructive v3 -> v4 migration creating the append-only `habit_completion_logs` table. */
         val MIGRATION_3_4: Migration = sqlMigration(3, 4, MIGRATION_3_4_STATEMENTS)
+
+        /** Non-destructive v4 -> v5 migration adding reminder toggle and optional custom message columns. */
+        val MIGRATION_4_5: Migration = sqlMigration(4, 5, MIGRATION_4_5_STATEMENTS)
 
         @Volatile
         private var instance: HabitDatabase? = null
@@ -90,7 +99,7 @@ abstract class HabitDatabase : RoomDatabase() {
                     HabitDatabase::class.java,
                     DATABASE_NAME,
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { instance = it }
             }

@@ -6,10 +6,12 @@ import androidx.lifecycle.viewModelScope
 import com.TeckFirst.TeckFirstHabitHelper.domain.CompletionStatus
 import com.TeckFirst.TeckFirstHabitHelper.domain.Habit
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitCompletionLog
+import com.TeckFirst.TeckFirstHabitHelper.domain.HabitReminderScheduler
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitRepository
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitScheduler
 import com.TeckFirst.TeckFirstHabitHelper.domain.InMemoryHabitRepository
 import com.TeckFirst.TeckFirstHabitHelper.domain.IntervalUnit
+import com.TeckFirst.TeckFirstHabitHelper.domain.NoOpHabitReminderScheduler
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -47,6 +49,7 @@ class HabitViewModel(
     private val currentTimeMillisProvider: () -> Long = { System.currentTimeMillis() },
     private val timeZoneProvider: () -> TimeZone = { TimeZone.currentSystemDefault() },
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
+    private val reminderScheduler: HabitReminderScheduler = NoOpHabitReminderScheduler,
 ) : ViewModel() {
 
     // Serializes async repository writes so rapid taps (e.g., toggle + undo + edit) cannot persist out of order.
@@ -110,6 +113,8 @@ class HabitViewModel(
                     intervalUnit = Habit.DEFAULT_INTERVAL_UNIT,
                     scheduledDays = Habit.DEFAULT_SCHEDULED_DAYS,
                     scheduledTimes = Habit.DEFAULT_SCHEDULED_TIMES,
+                    isReminderEnabled = false,
+                    draftReminderMessage = "",
                     showTitleError = false,
                     showIntervalError = false,
                     showScheduleError = false,
@@ -139,6 +144,8 @@ class HabitViewModel(
                     // Pre-seed sensible defaults when editing an interval habit so switching to "Scheduled" is ready to save.
                     scheduledDays = habit.scheduledDays.ifEmpty { Habit.DEFAULT_SCHEDULED_DAYS },
                     scheduledTimes = habit.scheduledTimes.ifEmpty { Habit.DEFAULT_SCHEDULED_TIMES },
+                    isReminderEnabled = habit.isReminderEnabled,
+                    draftReminderMessage = habit.customReminderMessage.orEmpty(),
                     showTitleError = false,
                     showIntervalError = false,
                     showScheduleError = false,
@@ -258,6 +265,26 @@ class HabitViewModel(
         }
     }
 
+    /** Toggles whether motivational reminders are enabled inside the active editor dialog. */
+    fun onDialogReminderEnabledChange(enabled: Boolean) {
+        _uiState.update { current ->
+            val dialog = current.editorDialog ?: return@update current
+            current.copy(
+                editorDialog = dialog.copy(isReminderEnabled = enabled),
+            )
+        }
+    }
+
+    /** Updates the optional custom motivational message inside the active editor dialog. */
+    fun onDialogReminderMessageChange(message: String) {
+        _uiState.update { current ->
+            val dialog = current.editorDialog ?: return@update current
+            current.copy(
+                editorDialog = dialog.copy(draftReminderMessage = message.take(MAX_REMINDER_MESSAGE_LENGTH)),
+            )
+        }
+    }
+
     /** Closes the Create/Edit dialog without saving draft changes. */
     fun dismissHabitDialog() {
         _uiState.update { current ->
@@ -307,6 +334,8 @@ class HabitViewModel(
             emptyList()
         }
 
+        val normalizedReminderMessage = dialog.draftReminderMessage.trim().ifEmpty { null }
+
         if (dialog.habitId == null) {
             createHabit(
                 title = trimmedTitle,
@@ -314,6 +343,8 @@ class HabitViewModel(
                 intervalUnit = dialog.intervalUnit,
                 scheduledDays = effectiveDays,
                 scheduledTimes = effectiveTimes,
+                isReminderEnabled = dialog.isReminderEnabled,
+                customReminderMessage = normalizedReminderMessage,
             )
         } else {
             updateHabit(
@@ -323,6 +354,8 @@ class HabitViewModel(
                 intervalUnit = dialog.intervalUnit,
                 scheduledDays = effectiveDays,
                 scheduledTimes = effectiveTimes,
+                isReminderEnabled = dialog.isReminderEnabled,
+                customReminderMessage = normalizedReminderMessage,
             )
         }
         dismissHabitDialog()
@@ -339,6 +372,8 @@ class HabitViewModel(
         intervalUnit: IntervalUnit = Habit.DEFAULT_INTERVAL_UNIT,
         scheduledDays: Set<DayOfWeek> = emptySet(),
         scheduledTimes: List<LocalTime> = emptyList(),
+        isReminderEnabled: Boolean = false,
+        customReminderMessage: String? = null,
     ) {
         val trimmed = title.trim()
         if (trimmed.isEmpty()) return
@@ -366,15 +401,18 @@ class HabitViewModel(
             completedCount = 0,
             updatedAt = nowMillis,
             isDeleted = false,
+            isReminderEnabled = isReminderEnabled,
+            customReminderMessage = customReminderMessage?.trim()?.ifEmpty { null },
         )
         // Update local cache and UI state immediately so new rows appear without waiting for disk I/O.
         activeHabitsById = activeHabitsById + (newHabit.id to newHabit)
         syncUiStateFromHabits(activeHabitsById.values.toList(), nowMillis, timeZone)
+        syncReminderForHabit(newHabit)
         persistHabit(newHabit)
     }
 
     /**
-     * Updates an existing habit's title and/or schedule while preserving its completion count.
+     * Updates an existing habit's title, schedule, and reminder settings while preserving its completion count.
      *
      * Whenever the cadence or prescheduled slots change, `nextDueTimestamp` is recalculated:
      * - [IntervalUnit.PRESCHEDULED] snaps to the next upcoming slot from `nowMillis`.
@@ -387,6 +425,8 @@ class HabitViewModel(
         intervalUnit: IntervalUnit,
         scheduledDays: Set<DayOfWeek> = emptySet(),
         scheduledTimes: List<LocalTime> = emptyList(),
+        isReminderEnabled: Boolean? = null,
+        customReminderMessage: String? = null,
     ) {
         val trimmed = newTitle.trim()
         if (trimmed.isEmpty()) return
@@ -438,6 +478,13 @@ class HabitViewModel(
             existing.nextDueTimestamp
         }
 
+        val resolvedReminderEnabled = isReminderEnabled ?: existing.isReminderEnabled
+        val resolvedReminderMessage = if (isReminderEnabled != null) {
+            customReminderMessage?.trim()?.ifEmpty { null }
+        } else {
+            existing.customReminderMessage
+        }
+
         val updatedHabit = existing.copy(
             title = trimmed,
             intervalValue = safeIntervalValue,
@@ -446,9 +493,12 @@ class HabitViewModel(
             scheduledTimes = normalizedTimes,
             nextDueTimestamp = recalculatedNextDue,
             updatedAt = nowMillis,
+            isReminderEnabled = resolvedReminderEnabled,
+            customReminderMessage = resolvedReminderMessage,
         )
         activeHabitsById = activeHabitsById + (updatedHabit.id to updatedHabit)
         syncUiStateFromHabits(activeHabitsById.values.toList(), nowMillis, timeZone)
+        syncReminderForHabit(updatedHabit)
         persistHabit(updatedHabit)
     }
 
@@ -506,6 +556,7 @@ class HabitViewModel(
         activeHabitsById = activeHabitsById + (updatedHabit.id to updatedHabit)
         logsByHabitId = logsByHabitId + (habitId to updatedLogs)
         syncUiStateFromHabits(activeHabitsById.values.toList(), nowMillis, timeZone)
+        syncReminderForHabit(updatedHabit)
 
         viewModelScope.launch {
             persistMutex.withLock {
@@ -590,6 +641,7 @@ class HabitViewModel(
         activeHabitsById = activeHabitsById + (updatedHabit.id to updatedHabit)
         logsByHabitId = logsByHabitId + (habitId to updatedLogs)
         syncUiStateFromHabits(activeHabitsById.values.toList(), nowMillis, timeZone)
+        syncReminderForHabit(updatedHabit)
 
         viewModelScope.launch {
             persistMutex.withLock {
@@ -708,6 +760,7 @@ class HabitViewModel(
                 title = deletedHabit.title,
             ),
         )
+        reminderScheduler.cancelReminder(deletedHabit.id)
         persistHabit(deletedHabit)
     }
 
@@ -726,6 +779,7 @@ class HabitViewModel(
             nowMillis = nowMillis,
             clearPendingUndo = true,
         )
+        syncReminderForHabit(restoredHabit)
         persistHabit(restoredHabit)
     }
 
@@ -801,6 +855,7 @@ class HabitViewModel(
                 activeHabitsById = activeHabitsById + (restoredHabit.id to restoredHabit)
                 logsByHabitId = logsByHabitId + (habitId to remainingLogs)
                 syncUiStateFromHabits(activeHabitsById.values.toList(), nowMillis, timeZone)
+                syncReminderForHabit(restoredHabit)
             }
         }
     }
@@ -834,6 +889,8 @@ class HabitViewModel(
                     dueStatusBadge = HabitScheduler.formatDueStatusBadge(habit, nowMillis, timeZone),
                     nextDueTimestamp = HabitScheduler.resolveEffectiveNextDueTimestamp(habit, timeZone),
                     completionMessage = if (completedForCycle) COMPLETION_MESSAGE else "",
+                    isReminderEnabled = habit.isReminderEnabled,
+                    customReminderMessage = habit.customReminderMessage,
                 )
             }
         val (completed, remaining) = sortedItems.partition { it.isCompletedToday }
@@ -920,6 +977,14 @@ class HabitViewModel(
                 .thenByDescending { it.id },
         )
 
+    private fun syncReminderForHabit(habit: Habit) {
+        if (habit.isReminderEnabled && !habit.isDeleted) {
+            reminderScheduler.scheduleReminder(habit)
+        } else {
+            reminderScheduler.cancelReminder(habit.id)
+        }
+    }
+
     private fun persistHabit(habit: Habit) {
         viewModelScope.launch {
             persistMutex.withLock {
@@ -931,6 +996,7 @@ class HabitViewModel(
     companion object {
         /** Supportive feedback shown beneath any habit currently marked complete for its active cycle. */
         const val COMPLETION_MESSAGE = "Great job showing up today!"
+        private const val MAX_REMINDER_MESSAGE_LENGTH = 140
 
         /** Manual [ViewModelProvider.Factory] wiring [HabitViewModel] dependencies without a DI framework. */
         fun factory(
@@ -938,6 +1004,7 @@ class HabitViewModel(
             currentTimeMillisProvider: () -> Long = { System.currentTimeMillis() },
             timeZoneProvider: () -> TimeZone = { TimeZone.currentSystemDefault() },
             idGenerator: () -> String = { UUID.randomUUID().toString() },
+            reminderScheduler: HabitReminderScheduler = NoOpHabitReminderScheduler,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -947,6 +1014,7 @@ class HabitViewModel(
                         currentTimeMillisProvider = currentTimeMillisProvider,
                         timeZoneProvider = timeZoneProvider,
                         idGenerator = idGenerator,
+                        reminderScheduler = reminderScheduler,
                     ) as T
                 }
                 throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")

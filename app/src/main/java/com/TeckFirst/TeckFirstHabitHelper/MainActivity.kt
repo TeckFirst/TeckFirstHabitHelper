@@ -1,10 +1,14 @@
 package com.TeckFirst.TeckFirstHabitHelper
 
+import android.Manifest
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -32,6 +36,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -42,6 +47,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
@@ -53,9 +59,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -72,7 +80,10 @@ import com.TeckFirst.TeckFirstHabitHelper.data.HabitDatabase
 import com.TeckFirst.TeckFirstHabitHelper.data.RoomHabitRepository
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitScheduler
 import com.TeckFirst.TeckFirstHabitHelper.domain.IntervalUnit
+import com.TeckFirst.TeckFirstHabitHelper.notifications.AndroidHabitReminderScheduler
+import com.TeckFirst.TeckFirstHabitHelper.notifications.HabitNotificationPublisher
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.datetime.DayOfWeek
 import kotlinx.datetime.LocalTime
 import kotlin.time.Duration.Companion.seconds
@@ -87,17 +98,22 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        HabitNotificationPublisher.ensureChannel(applicationContext)
         val database = HabitDatabase.getInstance(applicationContext)
         val repository = RoomHabitRepository(
             habitDao = database.habitDao(),
             completionLogDao = database.habitCompletionLogDao(),
         )
+        val reminderScheduler = AndroidHabitReminderScheduler(applicationContext)
 
         setContent {
             MaterialTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    val factory = remember(repository) {
-                        HabitViewModel.factory(repository = repository)
+                    val factory = remember(repository, reminderScheduler) {
+                        HabitViewModel.factory(
+                            repository = repository,
+                            reminderScheduler = reminderScheduler,
+                        )
                     }
                     val habitViewModel: HabitViewModel = viewModel(factory = factory)
                     HabitTrackerRoute(habitViewModel = habitViewModel)
@@ -108,12 +124,14 @@ class MainActivity : ComponentActivity() {
 }
 
 /**
- * Stateful screen route binding [HabitViewModel] to the stateless [HabitTrackerScreen].
+ * Stateful screen route binding [HabitViewModel] to the stateless [HabitTrackerScreen]
+ * and [HabitDetailScreen].
  *
  * Bridges Android lifecycle and side-effect concerns:
- * - Refreshes due statuses on `ON_RESUME` (e.g., returning after midnight or a scheduled time slot).
+ * - Refreshes due statuses and notification permission state on `ON_RESUME`.
  * - Polls every 60 seconds while composed so countdown and prescheduled badges update automatically.
  * - Coordinates the Undo snackbar with [HabitUiState.pendingUndoDelete].
+ * - Presents an explanatory rationale dialog before requesting `POST_NOTIFICATIONS` on Android 13+.
  */
 @Composable
 fun HabitTrackerRoute(
@@ -123,11 +141,48 @@ fun HabitTrackerRoute(
     val uiState by habitViewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val lifecycleOwner = LocalLifecycleOwner.current
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
 
-    // Recompute cycle rollovers whenever the user returns to the foreground.
-    DisposableEffect(lifecycleOwner, habitViewModel) {
+    var hasNotificationPermission by remember {
+        mutableStateOf(HabitNotificationPublisher.hasNotificationPermission(context))
+    }
+    var showNotificationRationale by remember { mutableStateOf(false) }
+    var pendingEnableReminderAfterPermission by remember { mutableStateOf(false) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        hasNotificationPermission = granted
+        if (pendingEnableReminderAfterPermission) {
+            pendingEnableReminderAfterPermission = false
+            if (granted) {
+                habitViewModel.onDialogReminderEnabledChange(true)
+            } else {
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar(
+                        message = "Notifications are off — you can enable them anytime in Settings.",
+                        duration = SnackbarDuration.Short,
+                    )
+                }
+            }
+        }
+    }
+
+    val handleReminderToggle: (Boolean) -> Unit = { enabled ->
+        if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission) {
+            pendingEnableReminderAfterPermission = true
+            showNotificationRationale = true
+        } else {
+            habitViewModel.onDialogReminderEnabledChange(enabled)
+        }
+    }
+
+    // Recompute cycle rollovers and re-check notification permission whenever returning to foreground.
+    DisposableEffect(lifecycleOwner, habitViewModel, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                hasNotificationPermission = HabitNotificationPublisher.hasNotificationPermission(context)
                 habitViewModel.refreshForCurrentDate()
             }
         }
@@ -188,6 +243,8 @@ fun HabitTrackerRoute(
                 onScheduledDaysChange = habitViewModel::onDialogScheduledDaysChange,
                 onAddScheduledTime = habitViewModel::onDialogAddScheduledTime,
                 onRemoveScheduledTime = habitViewModel::onDialogRemoveScheduledTime,
+                onReminderEnabledChange = handleReminderToggle,
+                onReminderMessageChange = habitViewModel::onDialogReminderMessageChange,
                 onConfirm = habitViewModel::saveHabitFromDialog,
                 onDismiss = habitViewModel::dismissHabitDialog,
             )
@@ -208,9 +265,26 @@ fun HabitTrackerRoute(
             onDialogScheduledDaysChange = habitViewModel::onDialogScheduledDaysChange,
             onDialogAddScheduledTime = habitViewModel::onDialogAddScheduledTime,
             onDialogRemoveScheduledTime = habitViewModel::onDialogRemoveScheduledTime,
+            onDialogReminderEnabledChange = handleReminderToggle,
+            onDialogReminderMessageChange = habitViewModel::onDialogReminderMessageChange,
             onSaveDialog = habitViewModel::saveHabitFromDialog,
             onDismissDialog = habitViewModel::dismissHabitDialog,
             modifier = modifier,
+        )
+    }
+
+    if (showNotificationRationale) {
+        NotificationPermissionRationaleDialog(
+            onConfirm = {
+                showNotificationRationale = false
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            },
+            onDismiss = {
+                showNotificationRationale = false
+                pendingEnableReminderAfterPermission = false
+            },
         )
     }
 }
@@ -239,6 +313,8 @@ fun HabitTrackerScreen(
     onDialogScheduledDaysChange: (Set<DayOfWeek>) -> Unit,
     onDialogAddScheduledTime: (LocalTime) -> Unit,
     onDialogRemoveScheduledTime: (LocalTime) -> Unit,
+    onDialogReminderEnabledChange: (Boolean) -> Unit,
+    onDialogReminderMessageChange: (String) -> Unit,
     onSaveDialog: () -> Unit,
     onDismissDialog: () -> Unit,
     modifier: Modifier = Modifier,
@@ -345,6 +421,8 @@ fun HabitTrackerScreen(
                 onScheduledDaysChange = onDialogScheduledDaysChange,
                 onAddScheduledTime = onDialogAddScheduledTime,
                 onRemoveScheduledTime = onDialogRemoveScheduledTime,
+                onReminderEnabledChange = onDialogReminderEnabledChange,
+                onReminderMessageChange = onDialogReminderMessageChange,
                 onConfirm = onSaveDialog,
                 onDismiss = onDismissDialog,
             )
@@ -502,10 +580,21 @@ fun HabitRowCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(modifier = Modifier.height(6.dp))
-                    StatusBadge(
-                        text = habit.dueStatusBadge,
-                        isDueNow = habit.dueStatusBadge == "Due now",
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        StatusBadge(
+                            text = habit.dueStatusBadge,
+                            isDueNow = habit.dueStatusBadge == "Due now",
+                        )
+                        if (habit.isReminderEnabled) {
+                            StatusBadge(
+                                text = "Reminder on",
+                                isDueNow = false,
+                            )
+                        }
+                    }
                 }
             }
             if (habit.isCompletedToday && habit.completionMessage.isNotBlank()) {
@@ -594,6 +683,8 @@ fun HabitEditorDialog(
     onScheduledDaysChange: (Set<DayOfWeek>) -> Unit,
     onAddScheduledTime: (LocalTime) -> Unit,
     onRemoveScheduledTime: (LocalTime) -> Unit,
+    onReminderEnabledChange: (Boolean) -> Unit,
+    onReminderMessageChange: (String) -> Unit,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -795,6 +886,41 @@ fun HabitEditorDialog(
                         },
                     )
                 }
+
+                HorizontalDivider()
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Motivational reminder",
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                        Text(
+                            text = "Encouraging nudge when due",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = dialogState.isReminderEnabled,
+                        onCheckedChange = onReminderEnabledChange,
+                    )
+                }
+
+                if (dialogState.isReminderEnabled) {
+                    OutlinedTextField(
+                        value = dialogState.draftReminderMessage,
+                        onValueChange = onReminderMessageChange,
+                        label = { Text("Custom reminder message (optional)") },
+                        placeholder = { Text("Leave blank for a warm default nudge") },
+                        maxLines = 2,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
             }
         },
         confirmButton = {
@@ -840,6 +966,37 @@ fun HabitEditorDialog(
     }
 }
 
+/**
+ * Explanatory rationale dialog displayed before invoking the Android 13+ `POST_NOTIFICATIONS`
+ * system permission dialog so users understand how reminders work.
+ */
+@Composable
+fun NotificationPermissionRationaleDialog(
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Enable Gentle Reminders?") },
+        text = {
+            Text(
+                "Allow notifications so TeckFirst Habit Helper can send warm, encouraging nudges " +
+                    "when your habits are due — and let you tap \"Mark Done\" right from the notification.",
+            )
+        },
+        confirmButton = {
+            Button(onClick = onConfirm) {
+                Text("Continue")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Not Now")
+            }
+        },
+    )
+}
+
 private fun DayOfWeek.shortChipLabel(): String = when (this) {
     DayOfWeek.MONDAY -> "Mon"
     DayOfWeek.TUESDAY -> "Tue"
@@ -863,6 +1020,7 @@ private fun HabitTrackerScreenPopulatedPreview() {
             intervalUnit = IntervalUnit.DAYS,
             intervalLabel = "Daily",
             dueStatusBadge = "Due now",
+            isReminderEnabled = true,
         ),
         HabitItemUiState(
             id = "2",
@@ -874,6 +1032,7 @@ private fun HabitTrackerScreenPopulatedPreview() {
             scheduledTimes = listOf(LocalTime(8, 0), LocalTime(18, 0)),
             intervalLabel = "Mon, Wed, Fri • 8:00 AM, 6:00 PM",
             dueStatusBadge = "Due at 6:00 PM",
+            isReminderEnabled = true,
         ),
     )
     val completed = listOf(
@@ -910,13 +1069,15 @@ private fun HabitTrackerScreenPopulatedPreview() {
             onDialogScheduledDaysChange = {},
             onDialogAddScheduledTime = {},
             onDialogRemoveScheduledTime = {},
+            onDialogReminderEnabledChange = {},
+            onDialogReminderMessageChange = {},
             onSaveDialog = {},
             onDismissDialog = {},
         )
     }
 }
 
-@Preview(showBackground = true, name = "Habit Editor Dialog - Prescheduled")
+@Preview(showBackground = true, name = "Habit Editor Dialog - Prescheduled with Reminder")
 @Composable
 private fun HabitEditorDialogPrescheduledPreview() {
     MaterialTheme {
@@ -926,6 +1087,8 @@ private fun HabitEditorDialogPrescheduledPreview() {
                 intervalUnit = IntervalUnit.PRESCHEDULED,
                 scheduledDays = setOf(DayOfWeek.MONDAY, DayOfWeek.WEDNESDAY, DayOfWeek.FRIDAY),
                 scheduledTimes = listOf(LocalTime(8, 0), LocalTime(18, 0)),
+                isReminderEnabled = true,
+                draftReminderMessage = "Quick vitamin boost for energy!",
             ),
             onTitleChange = {},
             onIntervalValueChange = {},
@@ -934,6 +1097,19 @@ private fun HabitEditorDialogPrescheduledPreview() {
             onScheduledDaysChange = {},
             onAddScheduledTime = {},
             onRemoveScheduledTime = {},
+            onReminderEnabledChange = {},
+            onReminderMessageChange = {},
+            onConfirm = {},
+            onDismiss = {},
+        )
+    }
+}
+
+@Preview(showBackground = true, name = "Notification Permission Rationale Dialog")
+@Composable
+private fun NotificationPermissionRationaleDialogPreview() {
+    MaterialTheme {
+        NotificationPermissionRationaleDialog(
             onConfirm = {},
             onDismiss = {},
         )

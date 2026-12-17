@@ -43,6 +43,10 @@ data class HabitEntity(
     val scheduledDays: Set<DayOfWeek> = emptySet(),
     @ColumnInfo(defaultValue = "")
     val scheduledTimes: List<LocalTime> = emptyList(),
+    // Defaults match MIGRATION_4_5 so pre-V0.7 habits start with reminders disabled.
+    @ColumnInfo(defaultValue = "0")
+    val isReminderEnabled: Boolean = false,
+    val customReminderMessage: String? = null,
 )
 
 /** Maps this Room [HabitEntity] row into the pure domain [Habit] model. */
@@ -59,6 +63,8 @@ fun HabitEntity.toDomain(): Habit = Habit(
     completedCount = completedCount,
     updatedAt = updatedAt,
     isDeleted = isDeleted,
+    isReminderEnabled = isReminderEnabled,
+    customReminderMessage = customReminderMessage,
 )
 
 /** Maps a pure domain [Habit] model into a Room [HabitEntity] row for persistence. */
@@ -75,4 +81,6 @@ fun Habit.toEntity(): HabitEntity = HabitEntity(
     nextDueTimestamp = nextDueTimestamp,
     scheduledDays = scheduledDays,
     scheduledTimes = scheduledTimes,
+    isReminderEnabled = isReminderEnabled,
+    customReminderMessage = customReminderMessage,
 )

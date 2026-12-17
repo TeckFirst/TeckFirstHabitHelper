@@ -339,6 +339,111 @@ class HabitDatabaseMigrationTest {
         }
     }
 
+    @Test
+    fun migration4To5_addsReminderColumnsAndPreservesV06HabitsAndLogs() {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { jdbcConnection ->
+            jdbcConnection.createStatement().use { stmt ->
+                // Exact V4 (V0.6) Room schema for `habits` and `habit_completion_logs`
+                stmt.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS `habits` (
+                        `id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `lastCompletedEpochDay` INTEGER,
+                        `completedCount` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `isDeleted` INTEGER NOT NULL,
+                        `intervalValue` INTEGER NOT NULL DEFAULT 1,
+                        `intervalUnit` TEXT NOT NULL DEFAULT 'DAYS',
+                        `lastCompletedTimestamp` INTEGER,
+                        `nextDueTimestamp` INTEGER,
+                        `scheduledDays` TEXT NOT NULL DEFAULT '',
+                        `scheduledTimes` TEXT NOT NULL DEFAULT '',
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                stmt.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS `habit_completion_logs` (
+                        `id` TEXT NOT NULL,
+                        `habitId` TEXT NOT NULL,
+                        `scheduledDueTimestamp` INTEGER,
+                        `actualActionTimestamp` INTEGER NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `sourceDevice` TEXT NOT NULL DEFAULT 'android_local',
+                        PRIMARY KEY(`id`),
+                        FOREIGN KEY(`habitId`) REFERENCES `habits`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+                stmt.execute(
+                    """
+                    INSERT INTO habits (
+                        id, title, lastCompletedEpochDay, completedCount, updatedAt, isDeleted,
+                        intervalValue, intervalUnit, lastCompletedTimestamp, nextDueTimestamp,
+                        scheduledDays, scheduledTimes
+                    ) VALUES (
+                        'uuid-v06', 'Daily Walk', 20619, 15, 1781520000000, 0,
+                        1, 'DAYS', 1781520000000, 1781568000000, '', ''
+                    )
+                    """.trimIndent(),
+                )
+                stmt.execute(
+                    """
+                    INSERT INTO habit_completion_logs (
+                        id, habitId, scheduledDueTimestamp, actualActionTimestamp, status, sourceDevice
+                    ) VALUES (
+                        'log-v06', 'uuid-v06', 1781481600000, 1781520000000, 'COMPLETED_ON_TIME', 'android_local'
+                    )
+                    """.trimIndent(),
+                )
+            }
+
+            // Execute Room's real MIGRATION_4_5
+            HabitDatabase.MIGRATION_4_5.migrate(JdbcSQLiteConnection(jdbcConnection))
+
+            // Verify new V5 reminder columns, nullability, and SQLite defaults
+            val columns = mutableMapOf<String, ColumnSpec>()
+            jdbcConnection.createStatement().use { stmt ->
+                stmt.executeQuery("PRAGMA table_info(habits)").use { rs ->
+                    while (rs.next()) {
+                        columns[rs.getString("name")] = ColumnSpec(
+                            type = rs.getString("type"),
+                            notNull = rs.getInt("notnull") == 1,
+                            defaultValue = rs.getString("dflt_value"),
+                        )
+                    }
+                }
+            }
+            assertEquals(ColumnSpec("INTEGER", notNull = true, defaultValue = "0"), columns["isReminderEnabled"])
+            assertEquals(ColumnSpec("TEXT", notNull = false, defaultValue = null), columns["customReminderMessage"])
+
+            // Verify existing V0.6 habit and completion log are intact with reminder defaults applied
+            jdbcConnection.createStatement().use { stmt ->
+                stmt.executeQuery(
+                    """
+                    SELECT id, title, completedCount, isReminderEnabled, customReminderMessage
+                    FROM habits
+                    WHERE id = 'uuid-v06'
+                    """.trimIndent(),
+                ).use { rs ->
+                    assertTrue(rs.next())
+                    assertEquals("uuid-v06", rs.getString("id"))
+                    assertEquals("Daily Walk", rs.getString("title"))
+                    assertEquals(15, rs.getInt("completedCount"))
+                    assertEquals(0, rs.getInt("isReminderEnabled"))
+                    assertNull(rs.getObject("customReminderMessage"))
+                    assertFalse(rs.next())
+                }
+                stmt.executeQuery("SELECT COUNT(*) AS cnt FROM habit_completion_logs WHERE habitId = 'uuid-v06'").use { rs ->
+                    assertTrue(rs.next())
+                    assertEquals(1, rs.getInt("cnt"))
+                }
+            }
+        }
+    }
+
     private data class ColumnSpec(
         val type: String,
         val notNull: Boolean,

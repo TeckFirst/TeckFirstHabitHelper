@@ -219,10 +219,21 @@ fun HabitDetailOverviewCard(
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                     )
                     Spacer(modifier = Modifier.height(8.dp))
-                    StatusBadge(
-                        text = habit.dueStatusBadge,
-                        isDueNow = habit.dueStatusBadge == "Due now",
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        StatusBadge(
+                            text = habit.dueStatusBadge,
+                            isDueNow = habit.dueStatusBadge == "Due now",
+                        )
+                        if (habit.isReminderEnabled) {
+                            StatusBadge(
+                                text = "Reminder on",
+                                isDueNow = false,
+                            )
+                        }
+                    }
                 }
                 Text(
                     text = habit.completedCount.toString(),
