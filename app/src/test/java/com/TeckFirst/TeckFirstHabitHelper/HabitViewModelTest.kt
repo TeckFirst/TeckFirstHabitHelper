@@ -690,4 +690,55 @@ class HabitViewModelTest {
         viewModel.closeHabitDetail()
         assertNull(viewModel.uiState.value.selectedHabitDetail)
     }
+
+    @Test
+    fun reminderSettings_scheduleOnCreateUpdateCompleteAndCancelOnDisableOrDelete() = runTest {
+        val nowMillis = utcMillis(2026, 6, 15, 7, 30)
+        val repository = InMemoryHabitRepository()
+        val scheduledIds = mutableListOf<String>()
+        val cancelledIds = mutableListOf<String>()
+        val fakeScheduler = object : com.TeckFirst.TeckFirstHabitHelper.domain.HabitReminderScheduler {
+            override fun scheduleReminder(habit: Habit) {
+                scheduledIds += "${habit.id}:${habit.isReminderEnabled}:${habit.customReminderMessage}"
+            }
+
+            override fun cancelReminder(habitId: String) {
+                cancelledIds += habitId
+            }
+
+            override suspend fun rescheduleAllReminders(habits: List<Habit>) = Unit
+        }
+        val viewModel = HabitViewModel(
+            repository = repository,
+            currentTimeMillisProvider = { nowMillis },
+            timeZoneProvider = { utc },
+            reminderScheduler = fakeScheduler,
+        )
+
+        // Create a habit via the editor dialog with reminder enabled + custom message
+        viewModel.openCreateHabitDialog()
+        viewModel.onDialogTitleChange("Morning Walk")
+        viewModel.onDialogReminderEnabledChange(true)
+        viewModel.onDialogReminderMessageChange("Fresh air awaits!")
+        viewModel.saveHabitFromDialog()
+
+        val created = viewModel.uiState.value.habits.single()
+        assertTrue(created.isReminderEnabled)
+        assertEquals("Fresh air awaits!", created.customReminderMessage)
+        assertEquals(listOf("${created.id}:true:Fresh air awaits!"), scheduledIds)
+
+        // Completing the habit reschedules the reminder for the next cycle
+        viewModel.toggleHabitCompleted(created.id)
+        assertEquals(2, scheduledIds.size)
+
+        // Disabling the reminder via edit cancels any pending reminder
+        viewModel.openEditHabitDialog(created.id)
+        viewModel.onDialogReminderEnabledChange(false)
+        viewModel.saveHabitFromDialog()
+        assertTrue(cancelledIds.contains(created.id))
+
+        // Deleting the habit cancels any pending reminder
+        viewModel.deleteHabit(created.id)
+        assertEquals(2, cancelledIds.count { it == created.id })
+    }
 }

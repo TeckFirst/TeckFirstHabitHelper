@@ -26,6 +26,8 @@ data class HabitItemUiState(
     val dueStatusBadge: String = "Due now",
     val nextDueTimestamp: Long? = null,
     val completionMessage: String = "",
+    val isReminderEnabled: Boolean = false,
+    val customReminderMessage: String? = null,
 )
 
 /**
@@ -87,6 +89,8 @@ data class HabitEditorDialogState(
     val intervalUnit: IntervalUnit = Habit.DEFAULT_INTERVAL_UNIT,
     val scheduledDays: Set<DayOfWeek> = Habit.DEFAULT_SCHEDULED_DAYS,
     val scheduledTimes: List<LocalTime> = Habit.DEFAULT_SCHEDULED_TIMES,
+    val isReminderEnabled: Boolean = false,
+    val draftReminderMessage: String = "",
     val showTitleError: Boolean = false,
     val showIntervalError: Boolean = false,
     val showScheduleError: Boolean = false,
