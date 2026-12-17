@@ -11,17 +11,18 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.execSQL
 
 /**
- * Local-only Room database storing user habits offline on the device.
+ * Local-only Room database storing user habits and completion history offline on the device.
  *
  * Schema history:
  * - **v1 (V0.2–V0.3):** `habits` table with daily tracking (`lastCompletedEpochDay`, `completedCount`, `isDeleted`).
  * - **v2 (V0.4):** Adds flexible interval columns (`intervalValue`, `intervalUnit`,
  *   `lastCompletedTimestamp`, `nextDueTimestamp`) via [MIGRATION_1_2].
  * - **v3 (V0.5):** Adds prescheduled day/time columns (`scheduledDays`, `scheduledTimes`) via [MIGRATION_2_3].
+ * - **v4 (V0.6):** Adds the append-only `habit_completion_logs` event table via [MIGRATION_3_4].
  */
 @Database(
-    entities = [HabitEntity::class],
-    version = 3,
+    entities = [HabitEntity::class, HabitCompletionLogEntity::class],
+    version = 4,
     exportSchema = false,
 )
 @TypeConverters(HabitTypeConverters::class)
@@ -29,6 +30,9 @@ abstract class HabitDatabase : RoomDatabase() {
 
     /** Provides the DAO used to query and upsert [HabitEntity] rows. */
     abstract fun habitDao(): HabitDao
+
+    /** Provides the append-only DAO used to record and query [HabitCompletionLogEntity] events. */
+    abstract fun habitCompletionLogDao(): HabitCompletionLogDao
 
     companion object {
         private const val DATABASE_NAME = "teckfirst_habit_helper.db"
@@ -45,11 +49,32 @@ abstract class HabitDatabase : RoomDatabase() {
             "ALTER TABLE habits ADD COLUMN scheduledTimes TEXT NOT NULL DEFAULT ''",
         )
 
+        // DDL and index names match HabitCompletionLogEntity's generated Room TableInfo byte-for-byte.
+        private val MIGRATION_3_4_STATEMENTS = listOf(
+            """
+            CREATE TABLE IF NOT EXISTS `habit_completion_logs` (
+                `id` TEXT NOT NULL,
+                `habitId` TEXT NOT NULL,
+                `scheduledDueTimestamp` INTEGER,
+                `actualActionTimestamp` INTEGER NOT NULL,
+                `status` TEXT NOT NULL,
+                `sourceDevice` TEXT NOT NULL DEFAULT 'android_local',
+                PRIMARY KEY(`id`),
+                FOREIGN KEY(`habitId`) REFERENCES `habits`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+            )
+            """.trimIndent(),
+            "CREATE INDEX IF NOT EXISTS `index_habit_completion_logs_habitId` ON `habit_completion_logs` (`habitId`)",
+            "CREATE INDEX IF NOT EXISTS `index_habit_completion_logs_habitId_actualActionTimestamp` ON `habit_completion_logs` (`habitId`, `actualActionTimestamp`)",
+        )
+
         /** Non-destructive v1 -> v2 migration defaulting legacy V0.2/V0.3 rows to `"Every 1 day"`. */
         val MIGRATION_1_2: Migration = sqlMigration(1, 2, MIGRATION_1_2_STATEMENTS)
 
         /** Non-destructive v2 -> v3 migration adding empty prescheduled day/time strings to existing rows. */
         val MIGRATION_2_3: Migration = sqlMigration(2, 3, MIGRATION_2_3_STATEMENTS)
+
+        /** Non-destructive v3 -> v4 migration creating the append-only `habit_completion_logs` table. */
+        val MIGRATION_3_4: Migration = sqlMigration(3, 4, MIGRATION_3_4_STATEMENTS)
 
         @Volatile
         private var instance: HabitDatabase? = null
@@ -65,7 +90,7 @@ abstract class HabitDatabase : RoomDatabase() {
                     HabitDatabase::class.java,
                     DATABASE_NAME,
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { instance = it }
             }

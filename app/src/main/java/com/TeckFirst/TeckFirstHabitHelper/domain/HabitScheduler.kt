@@ -339,6 +339,71 @@ object HabitScheduler {
     }
 
     /**
+     * Classifies a completion event as [CompletionStatus.COMPLETED_ON_TIME] or
+     * [CompletionStatus.COMPLETED_LATE] relative to [scheduledDueTimestamp].
+     *
+     * - [IntervalUnit.HOURS] & [IntervalUnit.PRESCHEDULED]: on time if `actualActionTimestamp <= scheduledDueTimestamp`.
+     * - [IntervalUnit.DAYS]: on time throughout the entire local due calendar day (`actualEpochDay <= dueEpochDay`);
+     *   completing on a subsequent local day is classified as late.
+     * - [IntervalUnit.UNSCHEDULED] or `null` [scheduledDueTimestamp]: always on time.
+     */
+    fun determineCompletionStatus(
+        scheduledDueTimestamp: Long?,
+        actualActionTimestamp: Long,
+        intervalUnit: IntervalUnit,
+        timeZone: TimeZone,
+    ): CompletionStatus {
+        if (scheduledDueTimestamp == null) {
+            return CompletionStatus.COMPLETED_ON_TIME
+        }
+        return when (intervalUnit) {
+            IntervalUnit.DAYS -> {
+                // Day-based habits become available at local midnight and remain on time until the end of that local day.
+                val dueEpochDay = epochDayFor(scheduledDueTimestamp, timeZone)
+                val actualEpochDay = epochDayFor(actualActionTimestamp, timeZone)
+                if (actualEpochDay <= dueEpochDay) {
+                    CompletionStatus.COMPLETED_ON_TIME
+                } else {
+                    CompletionStatus.COMPLETED_LATE
+                }
+            }
+
+            IntervalUnit.HOURS, IntervalUnit.PRESCHEDULED -> {
+                if (actualActionTimestamp <= scheduledDueTimestamp) {
+                    CompletionStatus.COMPLETED_ON_TIME
+                } else {
+                    CompletionStatus.COMPLETED_LATE
+                }
+            }
+
+            IntervalUnit.UNSCHEDULED -> CompletionStatus.COMPLETED_ON_TIME
+        }
+    }
+
+    /**
+     * Formats a UTC [timestampMillis] as a local date and 12-hour time string for history rows
+     * (e.g., `"Jun 15, 2026 • 6:05 PM"`).
+     */
+    fun formatLogTimestamp(timestampMillis: Long, timeZone: TimeZone): String {
+        val dateTime = Instant.fromEpochMilliseconds(timestampMillis).toLocalDateTime(timeZone)
+        return "${dateTime.month.shortName()} ${dateTime.day}, ${dateTime.year} • ${formatLocalTime(dateTime.time)}"
+    }
+
+    /** Formats a [LocalDate] into a compact calendar label (e.g., `"Jun 15, 2026"`). */
+    fun formatLocalDate(date: LocalDate): String =
+        "${date.month.shortName()} ${date.day}, ${date.year}"
+
+    /** Maps a [CompletionStatus] enum to a concise user-facing badge label. */
+    fun formatCompletionStatusLabel(status: CompletionStatus): String = when (status) {
+        CompletionStatus.COMPLETED_ON_TIME -> "On time"
+        CompletionStatus.COMPLETED_LATE -> "Late"
+        CompletionStatus.MISSED -> "Missed"
+    }
+
+    /** Returns the three-letter English weekday abbreviation for [dayOfWeek] (e.g., `"Mon"`). */
+    fun formatShortWeekday(dayOfWeek: DayOfWeek): String = dayOfWeek.shortName()
+
+    /**
      * Formats a `kotlinx.datetime` [LocalTime] into a 12-hour AM/PM string (e.g., `"12:00 AM"`, `"8:05 PM"`).
      * Implemented manually without `java.time.format` to stay Kotlin Multiplatform-ready.
      */

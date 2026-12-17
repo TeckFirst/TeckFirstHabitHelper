@@ -1,5 +1,6 @@
 package com.TeckFirst.TeckFirstHabitHelper
 
+import com.TeckFirst.TeckFirstHabitHelper.domain.CompletionStatus
 import com.TeckFirst.TeckFirstHabitHelper.domain.Habit
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitScheduler
 import com.TeckFirst.TeckFirstHabitHelper.domain.IntervalUnit
@@ -368,5 +369,65 @@ class HabitSchedulerTest {
         assertEquals("12:00 PM", HabitScheduler.formatLocalTime(LocalTime(12, 0)))
         assertEquals("1:05 PM", HabitScheduler.formatLocalTime(LocalTime(13, 5)))
         assertEquals("6:00 PM", HabitScheduler.formatLocalTime(LocalTime(18, 0)))
+    }
+
+    // --- V0.6 Completion Status & History Formatting Tests ---
+
+    @Test
+    fun determineCompletionStatus_distinguishesOnTimeVsLateRelativeToScheduledDueTimestamp() {
+        val dueAt800 = LocalDateTime(2026, 6, 15, 8, 0).toInstant(utc).toEpochMilliseconds()
+        val at755 = LocalDateTime(2026, 6, 15, 7, 55).toInstant(utc).toEpochMilliseconds()
+        val at805 = LocalDateTime(2026, 6, 15, 8, 5).toInstant(utc).toEpochMilliseconds()
+
+        // Prescheduled and hourly habits treat scheduledDueTimestamp as the exact on-time boundary.
+        assertEquals(
+            CompletionStatus.COMPLETED_ON_TIME,
+            HabitScheduler.determineCompletionStatus(dueAt800, at755, IntervalUnit.PRESCHEDULED, utc),
+        )
+        assertEquals(
+            CompletionStatus.COMPLETED_ON_TIME,
+            HabitScheduler.determineCompletionStatus(dueAt800, dueAt800, IntervalUnit.PRESCHEDULED, utc),
+        )
+        assertEquals(
+            CompletionStatus.COMPLETED_LATE,
+            HabitScheduler.determineCompletionStatus(dueAt800, at805, IntervalUnit.PRESCHEDULED, utc),
+        )
+        assertEquals(
+            CompletionStatus.COMPLETED_ON_TIME,
+            HabitScheduler.determineCompletionStatus(dueAt800, dueAt800, IntervalUnit.HOURS, utc),
+        )
+        assertEquals(
+            CompletionStatus.COMPLETED_LATE,
+            HabitScheduler.determineCompletionStatus(dueAt800, at805, IntervalUnit.HOURS, utc),
+        )
+
+        // Day-cadence habits stay on time throughout the entire due local calendar day, turning late on the next day.
+        val dueDayStart = LocalDate(2026, 6, 15).atStartOfDayIn(utc).toEpochMilliseconds()
+        val sameDayEvening = LocalDateTime(2026, 6, 15, 22, 30).toInstant(utc).toEpochMilliseconds()
+        val nextDayMorning = LocalDateTime(2026, 6, 16, 9, 0).toInstant(utc).toEpochMilliseconds()
+        assertEquals(
+            CompletionStatus.COMPLETED_ON_TIME,
+            HabitScheduler.determineCompletionStatus(dueDayStart, sameDayEvening, IntervalUnit.DAYS, utc),
+        )
+        assertEquals(
+            CompletionStatus.COMPLETED_LATE,
+            HabitScheduler.determineCompletionStatus(dueDayStart, nextDayMorning, IntervalUnit.DAYS, utc),
+        )
+
+        // Null due timestamp or unscheduled habits always classify completions as on time.
+        assertEquals(
+            CompletionStatus.COMPLETED_ON_TIME,
+            HabitScheduler.determineCompletionStatus(null, at805, IntervalUnit.DAYS, utc),
+        )
+        assertEquals(
+            CompletionStatus.COMPLETED_ON_TIME,
+            HabitScheduler.determineCompletionStatus(dueAt800, at805, IntervalUnit.UNSCHEDULED, utc),
+        )
+    }
+
+    @Test
+    fun formatLogTimestamp_rendersReadableLocalDateAndTime() {
+        val millis = LocalDateTime(2026, 6, 15, 18, 5).toInstant(utc).toEpochMilliseconds()
+        assertEquals("Jun 15, 2026 • 6:05 PM", HabitScheduler.formatLogTimestamp(millis, utc))
     }
 }

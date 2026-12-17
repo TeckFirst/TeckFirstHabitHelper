@@ -1,6 +1,7 @@
 package com.TeckFirst.TeckFirstHabitHelper
 
 import com.TeckFirst.TeckFirstHabitHelper.data.HabitTypeConverters
+import com.TeckFirst.TeckFirstHabitHelper.domain.CompletionStatus
 import com.TeckFirst.TeckFirstHabitHelper.domain.IntervalUnit
 import kotlinx.datetime.DayOfWeek
 import kotlinx.datetime.LocalTime
@@ -68,5 +69,15 @@ class HabitTypeConvertersTest {
             ),
             converters.toLocalTimeList(serialized),
         )
+    }
+
+    @Test
+    fun completionStatus_roundTripsAllValuesAndFallsBackSafely() {
+        CompletionStatus.entries.forEach { status ->
+            val serialized = converters.fromCompletionStatus(status)
+            val deserialized = converters.toCompletionStatus(serialized)
+            assertEquals(status, deserialized)
+        }
+        assertEquals(CompletionStatus.COMPLETED_ON_TIME, converters.toCompletionStatus("UNKNOWN_STATUS"))
     }
 }

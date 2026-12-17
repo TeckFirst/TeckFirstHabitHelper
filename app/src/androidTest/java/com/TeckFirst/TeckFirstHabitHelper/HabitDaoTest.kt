@@ -3,9 +3,12 @@ package com.TeckFirst.TeckFirstHabitHelper
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.TeckFirst.TeckFirstHabitHelper.data.HabitCompletionLogDao
+import com.TeckFirst.TeckFirstHabitHelper.data.HabitCompletionLogEntity
 import com.TeckFirst.TeckFirstHabitHelper.data.HabitDao
 import com.TeckFirst.TeckFirstHabitHelper.data.HabitDatabase
 import com.TeckFirst.TeckFirstHabitHelper.data.HabitEntity
+import com.TeckFirst.TeckFirstHabitHelper.domain.CompletionStatus
 import com.TeckFirst.TeckFirstHabitHelper.domain.IntervalUnit
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -18,11 +21,16 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 
+/**
+ * Instrumented Room DAO tests verifying [HabitDao] and [HabitCompletionLogDao] against
+ * an in-memory Android SQLite database.
+ */
 @RunWith(AndroidJUnit4::class)
 class HabitDaoTest {
 
     private lateinit var database: HabitDatabase
     private lateinit var habitDao: HabitDao
+    private lateinit var completionLogDao: HabitCompletionLogDao
 
     @Before
     fun setUp() {
@@ -31,6 +39,7 @@ class HabitDaoTest {
             .allowMainThreadQueries()
             .build()
         habitDao = database.habitDao()
+        completionLogDao = database.habitCompletionLogDao()
     }
 
     @After
@@ -99,5 +108,34 @@ class HabitDaoTest {
 
         assertEquals(listOf(restoredWalk, prescheduled, hydrate), habitDao.getActiveHabits())
         assertFalse(habitDao.getById(walk.id)!!.isDeleted)
+    }
+
+    @Test
+    fun completionLogDao_insertsQueriesDescendingAndDeletesLatestEntry() = runTest {
+        val habit = HabitEntity(title = "Daily Walk", updatedAt = 1_000L)
+        habitDao.upsert(habit)
+
+        val firstLog = HabitCompletionLogEntity(
+            habitId = habit.id,
+            scheduledDueTimestamp = 1_000L,
+            actualActionTimestamp = 1_000L,
+            status = CompletionStatus.COMPLETED_ON_TIME,
+        )
+        val secondLog = HabitCompletionLogEntity(
+            habitId = habit.id,
+            scheduledDueTimestamp = 2_000L,
+            actualActionTimestamp = 2_500L,
+            status = CompletionStatus.COMPLETED_LATE,
+        )
+
+        completionLogDao.insert(firstLog)
+        completionLogDao.insert(secondLog)
+
+        assertEquals(listOf(secondLog, firstLog), completionLogDao.getLogsForHabit(habit.id))
+        assertEquals(listOf(secondLog, firstLog), completionLogDao.observeLogsForHabit(habit.id).first())
+        assertEquals(secondLog, completionLogDao.getLatestLogForHabit(habit.id))
+
+        completionLogDao.deleteLogById(secondLog.id)
+        assertEquals(listOf(firstLog), completionLogDao.getLogsForHabit(habit.id))
     }
 }

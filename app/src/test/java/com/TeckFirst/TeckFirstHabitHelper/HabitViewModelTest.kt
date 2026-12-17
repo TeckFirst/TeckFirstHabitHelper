@@ -1,6 +1,8 @@
 package com.TeckFirst.TeckFirstHabitHelper
 
+import com.TeckFirst.TeckFirstHabitHelper.domain.CompletionStatus
 import com.TeckFirst.TeckFirstHabitHelper.domain.Habit
+import com.TeckFirst.TeckFirstHabitHelper.domain.HabitCompletionLog
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitScheduler
 import com.TeckFirst.TeckFirstHabitHelper.domain.InMemoryHabitRepository
 import com.TeckFirst.TeckFirstHabitHelper.domain.IntervalUnit
@@ -499,5 +501,193 @@ class HabitViewModelTest {
         viewModel.saveHabitFromDialog()
         assertNull(viewModel.uiState.value.editorDialog)
         assertEquals(1, viewModel.uiState.value.habits.size)
+    }
+
+    // --- V0.6 Historical Completion Logs & Habit Detail Tests ---
+
+    @Test
+    fun completingOnTimeVsAfterScheduledDueTimestamp_recordsAccurateCompletionStatus() = runTest {
+        var nowMillis = utcMillis(2026, 6, 15, 7, 30) // Monday 07:30 UTC
+        val repository = InMemoryHabitRepository()
+        val viewModel = HabitViewModel(
+            repository = repository,
+            currentTimeMillisProvider = { nowMillis },
+            timeZoneProvider = { utc },
+        )
+
+        viewModel.createHabit(
+            title = "Vitamins",
+            intervalValue = 1,
+            intervalUnit = IntervalUnit.PRESCHEDULED,
+            scheduledDays = setOf(kotlinx.datetime.DayOfWeek.MONDAY, kotlinx.datetime.DayOfWeek.WEDNESDAY),
+            scheduledTimes = listOf(kotlinx.datetime.LocalTime(8, 0), kotlinx.datetime.LocalTime(18, 0)),
+        )
+        val habitId = viewModel.uiState.value.habits.single().id
+        val slot800 = utcMillis(2026, 6, 15, 8, 0)
+        val slot1800 = utcMillis(2026, 6, 15, 18, 0)
+
+        // Complete 8:00 AM slot right on time at 08:00 -> COMPLETED_ON_TIME
+        nowMillis = slot800
+        viewModel.toggleHabitCompleted(habitId)
+
+        // Complete 6:00 PM slot 15 minutes late at 18:15 -> COMPLETED_LATE
+        nowMillis = utcMillis(2026, 6, 15, 18, 15)
+        viewModel.toggleHabitCompleted(habitId)
+
+        val logs = repository.getCompletionLogs(habitId)
+        assertEquals(2, logs.size)
+
+        // Most recent log first (18:15 late)
+        val lateLog = logs[0]
+        assertEquals(habitId, lateLog.habitId)
+        assertEquals(slot1800, lateLog.scheduledDueTimestamp)
+        assertEquals(utcMillis(2026, 6, 15, 18, 15), lateLog.actualActionTimestamp)
+        assertEquals(CompletionStatus.COMPLETED_LATE, lateLog.status)
+        assertEquals(HabitCompletionLog.DEFAULT_SOURCE_DEVICE, lateLog.sourceDevice)
+
+        // Earlier log (08:00 on time)
+        val onTimeLog = logs[1]
+        assertEquals(slot800, onTimeLog.scheduledDueTimestamp)
+        assertEquals(slot800, onTimeLog.actualActionTimestamp)
+        assertEquals(CompletionStatus.COMPLETED_ON_TIME, onTimeLog.status)
+    }
+
+    @Test
+    fun undoingAccidentalCheckOff_removesLatestLogAndRestoresPriorCountAndNextDueTimestamp() = runTest {
+        var nowMillis = utcMillis(2026, 6, 15, 8, 0) // Monday 08:00 UTC
+        val repository = InMemoryHabitRepository()
+        val viewModel = HabitViewModel(
+            repository = repository,
+            currentTimeMillisProvider = { nowMillis },
+            timeZoneProvider = { utc },
+        )
+
+        viewModel.createHabit(
+            title = "Hydrate",
+            intervalValue = 6,
+            intervalUnit = IntervalUnit.HOURS,
+        )
+        val habitId = viewModel.uiState.value.habits.single().id
+
+        // First completion at 08:00 -> completedCount = 1, nextDue = 14:00
+        viewModel.toggleHabitCompleted(habitId)
+        val dueAt1400 = utcMillis(2026, 6, 15, 14, 0)
+        assertEquals(1, repository.getHabitById(habitId)?.completedCount)
+        assertEquals(dueAt1400, repository.getHabitById(habitId)?.nextDueTimestamp)
+        assertEquals(1, repository.getCompletionLogs(habitId).size)
+
+        // Accidental second check-off at 14:10 -> completedCount = 2, nextDue = 20:10
+        nowMillis = utcMillis(2026, 6, 15, 14, 10)
+        viewModel.toggleHabitCompleted(habitId)
+        assertEquals(2, repository.getHabitById(habitId)?.completedCount)
+        assertEquals(utcMillis(2026, 6, 15, 20, 10), repository.getHabitById(habitId)?.nextDueTimestamp)
+        assertEquals(2, repository.getCompletionLogs(habitId).size)
+
+        // Undo the accidental check-off at 14:11 -> deletes 14:10 log and restores count = 1, nextDue = 14:00
+        nowMillis = utcMillis(2026, 6, 15, 14, 11)
+        viewModel.undoLatestCompletion(habitId)
+
+        val restoredHabit = repository.getHabitById(habitId)!!
+        assertEquals(1, restoredHabit.completedCount)
+        assertEquals(dueAt1400, restoredHabit.nextDueTimestamp)
+        assertEquals(utcMillis(2026, 6, 15, 8, 0), restoredHabit.lastCompletedTimestamp)
+
+        val remainingLogs = repository.getCompletionLogs(habitId)
+        assertEquals(1, remainingLogs.size)
+        assertEquals(utcMillis(2026, 6, 15, 8, 0), remainingLogs.single().actualActionTimestamp)
+
+        // UI reflects due state again since 14:11 >= restored 14:00 nextDueTimestamp
+        val uiItem = viewModel.uiState.value.habits.single()
+        assertFalse(uiItem.isCompletedToday)
+        assertEquals("Due now", uiItem.dueStatusBadge)
+        assertEquals(1, uiItem.completedCount)
+    }
+
+    @Test
+    fun retroactiveLogging_insertsHistoricalLogIncrementsCountAndPreservesNewerSchedule() = runTest {
+        var nowMillis = utcMillis(2026, 6, 15, 9, 0) // Monday 09:00 UTC
+        val repository = InMemoryHabitRepository()
+        val viewModel = HabitViewModel(
+            repository = repository,
+            currentTimeMillisProvider = { nowMillis },
+            timeZoneProvider = { utc },
+        )
+
+        viewModel.createHabit("Daily Walk")
+        val habitId = viewModel.uiState.value.habits.single().id
+
+        // Complete today (June 15 at 09:00) -> nextDue = June 16 00:00, count = 1
+        viewModel.toggleHabitCompleted(habitId)
+        val expectedTomorrowDue = LocalDate(2026, 6, 16).atStartOfDayIn(utc).toEpochMilliseconds()
+        assertEquals(expectedTomorrowDue, repository.getHabitById(habitId)?.nextDueTimestamp)
+
+        // Retroactively log a missed completion from 2 days ago (June 13 at 18:30)
+        val twoDaysAgoMillis = utcMillis(2026, 6, 13, 18, 30)
+        viewModel.logRetroactiveCompletion(
+            habitId = habitId,
+            actionTimestampMillis = twoDaysAgoMillis,
+            status = CompletionStatus.COMPLETED_LATE,
+        )
+
+        val updatedHabit = repository.getHabitById(habitId)!!
+        assertEquals(2, updatedHabit.completedCount)
+        // Logging an older historical date must not regress today's lastCompletedTimestamp or nextDueTimestamp.
+        assertEquals(nowMillis, updatedHabit.lastCompletedTimestamp)
+        assertEquals(expectedTomorrowDue, updatedHabit.nextDueTimestamp)
+
+        val logs = repository.getCompletionLogs(habitId)
+        assertEquals(2, logs.size)
+        assertEquals(nowMillis, logs[0].actualActionTimestamp)
+        assertEquals(twoDaysAgoMillis, logs[1].actualActionTimestamp)
+        assertEquals(CompletionStatus.COMPLETED_LATE, logs[1].status)
+    }
+
+    @Test
+    fun habitDetailScreen_exposesHistoryLogsWeeklyCalendarAndRetroactiveDialogValidation() = runTest {
+        val nowMillis = utcMillis(2026, 6, 15, 10, 0) // Monday 10:00 UTC
+        val repository = InMemoryHabitRepository()
+        val viewModel = HabitViewModel(
+            repository = repository,
+            currentTimeMillisProvider = { nowMillis },
+            timeZoneProvider = { utc },
+        )
+
+        viewModel.createHabit("Daily Walk")
+        val habitId = viewModel.uiState.value.habits.single().id
+        viewModel.toggleHabitCompleted(habitId)
+
+        viewModel.openHabitDetail(habitId)
+        val detail = viewModel.uiState.value.selectedHabitDetail
+        assertNotNull(detail)
+        assertEquals("Daily Walk", detail!!.habit.title)
+        assertEquals(1, detail.habit.completedCount)
+        assertEquals(1, detail.recentLogs.size)
+        assertEquals("On time", detail.recentLogs.single().statusLabel)
+        assertEquals(7, detail.weeklyDays.size)
+        assertTrue(detail.weeklyDays.last().isToday)
+        assertEquals(CompletionStatus.COMPLETED_ON_TIME, detail.weeklyDays.last().status)
+        assertTrue(detail.canUndoLatestCompletion)
+
+        // Retroactive dialog rejects a future date/time, then succeeds with yesterday's date/time
+        viewModel.openRetroactiveLogDialog()
+        viewModel.onRetroactiveDateChange(LocalDate(2026, 6, 16))
+        viewModel.onRetroactiveTimeChange(kotlinx.datetime.LocalTime(12, 0))
+        viewModel.saveRetroactiveLogFromDialog()
+        assertTrue(viewModel.uiState.value.selectedHabitDetail!!.retroactiveLogDialog!!.showFutureError)
+
+        viewModel.onRetroactiveDateChange(LocalDate(2026, 6, 14))
+        viewModel.onRetroactiveTimeChange(kotlinx.datetime.LocalTime(17, 0))
+        viewModel.onRetroactiveStatusChange(CompletionStatus.COMPLETED_LATE)
+        viewModel.saveRetroactiveLogFromDialog()
+
+        val updatedDetail = viewModel.uiState.value.selectedHabitDetail!!
+        assertNull(updatedDetail.retroactiveLogDialog)
+        assertEquals(2, updatedDetail.habit.completedCount)
+        assertEquals(2, updatedDetail.recentLogs.size)
+        assertEquals("Late", updatedDetail.recentLogs[1].statusLabel)
+        assertEquals(CompletionStatus.COMPLETED_LATE, updatedDetail.weeklyDays[5].status)
+
+        viewModel.closeHabitDetail()
+        assertNull(viewModel.uiState.value.selectedHabitDetail)
     }
 }

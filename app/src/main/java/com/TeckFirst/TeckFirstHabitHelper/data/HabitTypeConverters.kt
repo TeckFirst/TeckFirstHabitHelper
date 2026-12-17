@@ -1,6 +1,7 @@
 package com.TeckFirst.TeckFirstHabitHelper.data
 
 import androidx.room.TypeConverter
+import com.TeckFirst.TeckFirstHabitHelper.domain.CompletionStatus
 import com.TeckFirst.TeckFirstHabitHelper.domain.IntervalUnit
 import kotlinx.datetime.DayOfWeek
 import kotlinx.datetime.LocalTime
@@ -22,6 +23,18 @@ class HabitTypeConverters {
     @TypeConverter
     fun toIntervalUnit(value: String): IntervalUnit =
         IntervalUnit.entries.firstOrNull { it.name == value } ?: IntervalUnit.DAYS
+
+    /** Serializes [CompletionStatus] using its enum name for stable SQLite storage. */
+    @TypeConverter
+    fun fromCompletionStatus(status: CompletionStatus): String = status.name
+
+    /**
+     * Deserializes a stored [CompletionStatus] name, falling back to [CompletionStatus.COMPLETED_ON_TIME]
+     * if an unrecognized value is encountered.
+     */
+    @TypeConverter
+    fun toCompletionStatus(value: String): CompletionStatus =
+        CompletionStatus.entries.firstOrNull { it.name == value } ?: CompletionStatus.COMPLETED_ON_TIME
 
     /**
      * Serializes a set of [DayOfWeek] values in canonical Monday..Sunday order (e.g., `"MONDAY,WEDNESDAY,FRIDAY"`).
