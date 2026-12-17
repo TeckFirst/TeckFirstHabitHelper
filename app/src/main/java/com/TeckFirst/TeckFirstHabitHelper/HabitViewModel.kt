@@ -3,30 +3,45 @@ package com.TeckFirst.TeckFirstHabitHelper
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.TeckFirst.TeckFirstHabitHelper.domain.CompletionStatus
 import com.TeckFirst.TeckFirstHabitHelper.domain.Habit
+import com.TeckFirst.TeckFirstHabitHelper.domain.HabitCompletionLog
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitRepository
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitScheduler
 import com.TeckFirst.TeckFirstHabitHelper.domain.InMemoryHabitRepository
 import com.TeckFirst.TeckFirstHabitHelper.domain.IntervalUnit
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.DayOfWeek
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.LocalTime
 import kotlinx.datetime.TimeZone
+import kotlinx.datetime.minus
+import kotlinx.datetime.toInstant
+import kotlinx.datetime.toLocalDateTime
 import java.util.UUID
+import kotlin.time.ExperimentalTime
+import kotlin.time.Instant
 
 /**
- * Screen-level ViewModel driving the Habit Tracker under MVVM + Unidirectional Data Flow (UDF).
+ * Screen-level ViewModel driving the Habit Tracker and Habit Detail screens under MVVM + UDF.
  *
  * Uses manual constructor injection for [repository], clock ([currentTimeMillisProvider]),
  * timezone ([timeZoneProvider]), and UUID generation ([idGenerator]) so interval rollovers,
- * prescheduled slot transitions, and CRUD operations are deterministic in unit tests.
+ * prescheduled slot transitions, completion log history, and CRUD operations are deterministic in unit tests.
  */
+@OptIn(ExperimentalCoroutinesApi::class, ExperimentalTime::class)
 class HabitViewModel(
     private val repository: HabitRepository = InMemoryHabitRepository(),
     private val currentTimeMillisProvider: () -> Long = { System.currentTimeMillis() },
@@ -34,15 +49,19 @@ class HabitViewModel(
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
 ) : ViewModel() {
 
-    // Serializes async repository writes so rapid taps (e.g., toggle + edit) cannot persist out of order.
+    // Serializes async repository writes so rapid taps (e.g., toggle + undo + edit) cannot persist out of order.
     private val persistMutex = Mutex()
-    // Local cache of active habits enabling optimistic UI updates before Room emits the updated Flow.
+    // Local caches enabling optimistic UI updates before Room emits the updated Flow.
     private var activeHabitsById: Map<String, Habit> = emptyMap()
+    private var logsByHabitId: Map<String, List<HabitCompletionLog>> = emptyMap()
     private var lastDeletedHabit: Habit? = null
+
+    private val selectedHabitIdFlow = MutableStateFlow<String?>(null)
+    private var retroactiveDialogState: RetroactiveLogDialogState? = null
 
     private val _uiState = MutableStateFlow(HabitUiState())
 
-    /** Observed by the Compose UI to render the current habit list, dialog state, and Undo banner. */
+    /** Observed by the Compose UI to render the habit list, Habit Detail history, dialogs, and Undo banner. */
     val uiState: StateFlow<HabitUiState> = _uiState.asStateFlow()
 
     init {
@@ -51,6 +70,24 @@ class HabitViewModel(
                 activeHabitsById = habits.associateBy { it.id }
                 syncUiStateFromHabits(habits)
             }
+        }
+        viewModelScope.launch {
+            selectedHabitIdFlow
+                .flatMapLatest { habitId ->
+                    if (habitId == null) {
+                        flowOf<Pair<String?, List<HabitCompletionLog>>>(null to emptyList())
+                    } else {
+                        repository.observeCompletionLogs(habitId).map { logs ->
+                            Pair<String?, List<HabitCompletionLog>>(habitId, logs)
+                        }
+                    }
+                }
+                .collect { (habitId, logs) ->
+                    if (habitId != null) {
+                        logsByHabitId = logsByHabitId + (habitId to logs)
+                        syncUiStateFromHabits(activeHabitsById.values.toList())
+                    }
+                }
         }
     }
 
@@ -418,10 +455,10 @@ class HabitViewModel(
     /**
      * Toggles a habit's completion state for the active cycle.
      *
-     * Marking complete increments [Habit.completedCount] and advances `nextDueTimestamp` (passing
-     * `existing.nextDueTimestamp` so early prescheduled completions advance past the upcoming slot).
-     * Unchecking decrements [Habit.completedCount] (clamped at `0`), clears completion timestamps,
-     * and resets scheduled/prescheduled habits to `nowMillis` (`"Due now"`).
+     * Marking complete appends an immutable [HabitCompletionLog] (classified as on-time or late
+     * against the active `scheduledDueTimestamp`), increments [Habit.completedCount], and advances
+     * `nextDueTimestamp`. Unchecking delegates to [reverseLatestCompletion] to delete the latest
+     * log entry and restore prior scheduling state.
      */
     fun toggleHabitCompleted(habitId: String) {
         val existing = activeHabitsById[habitId] ?: return
@@ -429,46 +466,221 @@ class HabitViewModel(
         val timeZone = timeZoneProvider()
         val wasCompleted = HabitScheduler.isCompletedForCurrentCycle(existing, nowMillis, timeZone)
         val nextCompleted = !wasCompleted
-        val nextCount = if (nextCompleted) {
-            existing.completedCount + 1
-        } else {
-            // Defensive floor prevents negative counts if historical data was ever zeroed out.
-            (existing.completedCount - 1).coerceAtLeast(0)
+
+        if (!nextCompleted) {
+            reverseLatestCompletion(habitId = habitId, requireExistingLog = false)
+            return
         }
 
-        val updatedHabit = if (nextCompleted) {
-            existing.copy(
-                lastCompletedEpochDay = HabitScheduler.epochDayFor(nowMillis, timeZone),
-                lastCompletedTimestamp = nowMillis,
-                nextDueTimestamp = HabitScheduler.calculateNextDueAfterCompletion(
-                    completedAtMillis = nowMillis,
-                    intervalValue = existing.intervalValue,
-                    intervalUnit = existing.intervalUnit,
-                    timeZone = timeZone,
-                    scheduledDays = existing.scheduledDays,
-                    scheduledTimes = existing.scheduledTimes,
-                    currentDueTimestamp = existing.nextDueTimestamp,
-                ),
-                completedCount = nextCount,
-                updatedAt = nowMillis,
-            )
-        } else {
-            existing.copy(
-                lastCompletedEpochDay = null,
-                lastCompletedTimestamp = null,
-                // Resetting to nowMillis marks an unchecked habit immediately due again so the user can re-toggle it.
-                nextDueTimestamp = when (existing.intervalUnit) {
-                    IntervalUnit.HOURS, IntervalUnit.DAYS, IntervalUnit.PRESCHEDULED -> nowMillis
-                    IntervalUnit.UNSCHEDULED -> null
-                },
-                completedCount = nextCount,
-                updatedAt = nowMillis,
-            )
-        }
+        val scheduledDue = HabitScheduler.resolveEffectiveNextDueTimestamp(existing, timeZone)
+        val status = HabitScheduler.determineCompletionStatus(
+            scheduledDueTimestamp = scheduledDue,
+            actualActionTimestamp = nowMillis,
+            intervalUnit = existing.intervalUnit,
+            timeZone = timeZone,
+        )
+        val newLog = HabitCompletionLog(
+            id = idGenerator(),
+            habitId = existing.id,
+            scheduledDueTimestamp = scheduledDue,
+            actualActionTimestamp = nowMillis,
+            status = status,
+        )
+        val updatedHabit = existing.copy(
+            lastCompletedEpochDay = HabitScheduler.epochDayFor(nowMillis, timeZone),
+            lastCompletedTimestamp = nowMillis,
+            nextDueTimestamp = HabitScheduler.calculateNextDueAfterCompletion(
+                completedAtMillis = nowMillis,
+                intervalValue = existing.intervalValue,
+                intervalUnit = existing.intervalUnit,
+                timeZone = timeZone,
+                scheduledDays = existing.scheduledDays,
+                scheduledTimes = existing.scheduledTimes,
+                currentDueTimestamp = existing.nextDueTimestamp,
+            ),
+            completedCount = existing.completedCount + 1,
+            updatedAt = nowMillis,
+        )
 
+        val updatedLogs = sortLogsDesc((logsByHabitId[habitId] ?: emptyList()) + newLog)
         activeHabitsById = activeHabitsById + (updatedHabit.id to updatedHabit)
+        logsByHabitId = logsByHabitId + (habitId to updatedLogs)
         syncUiStateFromHabits(activeHabitsById.values.toList(), nowMillis, timeZone)
-        persistHabit(updatedHabit)
+
+        viewModelScope.launch {
+            persistMutex.withLock {
+                // Persist parent habit first so the HabitCompletionLog foreign key is guaranteed valid.
+                repository.upsertHabit(updatedHabit)
+                repository.insertCompletionLog(newLog)
+            }
+        }
+    }
+
+    /**
+     * Undoes the most recent completion log for [habitId], deleting that log entry and restoring
+     * the habit's prior `completedCount`, `lastCompletedTimestamp`, and `nextDueTimestamp`.
+     */
+    fun undoLatestCompletion(habitId: String) {
+        reverseLatestCompletion(habitId = habitId, requireExistingLog = true)
+    }
+
+    /**
+     * Records a historical [HabitCompletionLog] at [actionTimestampMillis] (must not be in the future).
+     *
+     * Increments [Habit.completedCount] for completion statuses. If [actionTimestampMillis] is older
+     * than the habit's latest completion, current scheduling fields (`lastCompletedTimestamp`,
+     * `nextDueTimestamp`) are preserved untouched so past entries never regress the active cycle.
+     */
+    fun logRetroactiveCompletion(
+        habitId: String,
+        actionTimestampMillis: Long,
+        status: CompletionStatus = CompletionStatus.COMPLETED_LATE,
+    ) {
+        val existing = activeHabitsById[habitId] ?: return
+        val nowMillis = currentTimeMillisProvider()
+        val timeZone = timeZoneProvider()
+        if (actionTimestampMillis > nowMillis) return
+
+        val isCompletion = status != CompletionStatus.MISSED
+        val existingLast = existing.lastCompletedTimestamp
+        val isNewerThanLatest = existingLast == null || actionTimestampMillis >= existingLast
+
+        val scheduledDueForLog = if (isNewerThanLatest) {
+            HabitScheduler.resolveEffectiveNextDueTimestamp(existing, timeZone)
+        } else {
+            null
+        }
+        val newLog = HabitCompletionLog(
+            id = idGenerator(),
+            habitId = existing.id,
+            scheduledDueTimestamp = scheduledDueForLog,
+            actualActionTimestamp = actionTimestampMillis,
+            status = status,
+        )
+
+        val updatedHabit = if (isCompletion) {
+            val nextCount = existing.completedCount + 1
+            if (isNewerThanLatest) {
+                existing.copy(
+                    lastCompletedEpochDay = HabitScheduler.epochDayFor(actionTimestampMillis, timeZone),
+                    lastCompletedTimestamp = actionTimestampMillis,
+                    nextDueTimestamp = HabitScheduler.calculateNextDueAfterCompletion(
+                        completedAtMillis = actionTimestampMillis,
+                        intervalValue = existing.intervalValue,
+                        intervalUnit = existing.intervalUnit,
+                        timeZone = timeZone,
+                        scheduledDays = existing.scheduledDays,
+                        scheduledTimes = existing.scheduledTimes,
+                        currentDueTimestamp = existing.nextDueTimestamp,
+                    ),
+                    completedCount = nextCount,
+                    updatedAt = nowMillis,
+                )
+            } else {
+                existing.copy(
+                    completedCount = nextCount,
+                    updatedAt = nowMillis,
+                )
+            }
+        } else {
+            existing.copy(updatedAt = nowMillis)
+        }
+
+        val updatedLogs = sortLogsDesc((logsByHabitId[habitId] ?: emptyList()) + newLog)
+        activeHabitsById = activeHabitsById + (updatedHabit.id to updatedHabit)
+        logsByHabitId = logsByHabitId + (habitId to updatedLogs)
+        syncUiStateFromHabits(activeHabitsById.values.toList(), nowMillis, timeZone)
+
+        viewModelScope.launch {
+            persistMutex.withLock {
+                repository.upsertHabit(updatedHabit)
+                repository.insertCompletionLog(newLog)
+            }
+        }
+    }
+
+    /** Navigates into the Habit Detail screen for [habitId] and starts observing its completion logs. */
+    fun openHabitDetail(habitId: String) {
+        if (habitId !in activeHabitsById) return
+        retroactiveDialogState = null
+        selectedHabitIdFlow.value = habitId
+        syncUiStateFromHabits(activeHabitsById.values.toList())
+    }
+
+    /** Leaves the Habit Detail screen and returns to the main habit list. */
+    fun closeHabitDetail() {
+        retroactiveDialogState = null
+        selectedHabitIdFlow.value = null
+        syncUiStateFromHabits(activeHabitsById.values.toList())
+    }
+
+    /** Opens the retroactive completion dialog on the active Habit Detail screen, defaulting to yesterday at noon or current time. */
+    fun openRetroactiveLogDialog() {
+        if (selectedHabitIdFlow.value == null) return
+        val nowMillis = currentTimeMillisProvider()
+        val timeZone = timeZoneProvider()
+        val nowDateTime = Instant.fromEpochMilliseconds(nowMillis).toLocalDateTime(timeZone)
+        retroactiveDialogState = RetroactiveLogDialogState(
+            selectedDate = nowDateTime.date,
+            selectedTime = LocalTime(nowDateTime.hour, nowDateTime.minute),
+            selectedStatus = CompletionStatus.COMPLETED_LATE,
+            showFutureError = false,
+        )
+        syncUiStateFromHabits(activeHabitsById.values.toList(), nowMillis, timeZone)
+    }
+
+    /** Updates the selected local date inside the retroactive log dialog. */
+    fun onRetroactiveDateChange(date: LocalDate) {
+        val current = retroactiveDialogState ?: return
+        retroactiveDialogState = current.copy(selectedDate = date, showFutureError = false)
+        syncUiStateFromHabits(activeHabitsById.values.toList())
+    }
+
+    /** Updates the selected local time inside the retroactive log dialog. */
+    fun onRetroactiveTimeChange(time: LocalTime) {
+        val current = retroactiveDialogState ?: return
+        retroactiveDialogState = current.copy(selectedTime = time, showFutureError = false)
+        syncUiStateFromHabits(activeHabitsById.values.toList())
+    }
+
+    /** Updates whether the retroactive completion should be tagged as on-time or late. */
+    fun onRetroactiveStatusChange(status: CompletionStatus) {
+        val current = retroactiveDialogState ?: return
+        retroactiveDialogState = current.copy(selectedStatus = status)
+        syncUiStateFromHabits(activeHabitsById.values.toList())
+    }
+
+    /** Closes the retroactive completion dialog without recording a log. */
+    fun dismissRetroactiveLogDialog() {
+        retroactiveDialogState = null
+        syncUiStateFromHabits(activeHabitsById.values.toList())
+    }
+
+    /**
+     * Validates that the chosen retroactive date/time is not in the future, then records the
+     * historical [HabitCompletionLog] and dismisses the dialog.
+     */
+    fun saveRetroactiveLogFromDialog() {
+        val habitId = selectedHabitIdFlow.value ?: return
+        val dialog = retroactiveDialogState ?: return
+        val nowMillis = currentTimeMillisProvider()
+        val timeZone = timeZoneProvider()
+        val selectedMillis = LocalDateTime(dialog.selectedDate, dialog.selectedTime)
+            .toInstant(timeZone)
+            .toEpochMilliseconds()
+
+        if (selectedMillis > nowMillis) {
+            retroactiveDialogState = dialog.copy(showFutureError = true)
+            syncUiStateFromHabits(activeHabitsById.values.toList(), nowMillis, timeZone)
+            return
+        }
+
+        retroactiveDialogState = null
+        logRetroactiveCompletion(
+            habitId = habitId,
+            actionTimestampMillis = selectedMillis,
+            status = dialog.selectedStatus,
+        )
     }
 
     /**
@@ -484,6 +696,10 @@ class HabitViewModel(
         )
         lastDeletedHabit = deletedHabit
         activeHabitsById = activeHabitsById - habitId
+        if (selectedHabitIdFlow.value == habitId) {
+            retroactiveDialogState = null
+            selectedHabitIdFlow.value = null
+        }
         syncUiStateFromHabits(
             habits = activeHabitsById.values.toList(),
             nowMillis = nowMillis,
@@ -521,6 +737,74 @@ class HabitViewModel(
         }
     }
 
+    /**
+     * Reverses the latest completion log for [habitId] under [persistMutex] so the log table and
+     * parent habit row stay consistent even across rapid taps or app restarts.
+     */
+    private fun reverseLatestCompletion(
+        habitId: String,
+        requireExistingLog: Boolean,
+    ) {
+        val initialHabit = activeHabitsById[habitId] ?: return
+        val nowMillis = currentTimeMillisProvider()
+        val timeZone = timeZoneProvider()
+
+        viewModelScope.launch {
+            persistMutex.withLock {
+                val currentHabit = activeHabitsById[habitId] ?: initialHabit
+                val persistedLogs = repository.getCompletionLogs(habitId)
+                val latestCompletionLog = persistedLogs.firstOrNull { it.status != CompletionStatus.MISSED }
+                if (requireExistingLog && latestCompletionLog == null) return@withLock
+
+                val remainingLogs = if (latestCompletionLog != null) {
+                    persistedLogs.filterNot { it.id == latestCompletionLog.id }
+                } else {
+                    persistedLogs
+                }
+                val previousCompletionLog = remainingLogs.firstOrNull { it.status != CompletionStatus.MISSED }
+
+                // Defensive floor prevents negative counts if historical data was ever zeroed out.
+                val nextCount = (currentHabit.completedCount - 1).coerceAtLeast(0)
+                val restoredLastTimestamp = previousCompletionLog?.actualActionTimestamp
+                val restoredLastEpochDay = restoredLastTimestamp?.let {
+                    HabitScheduler.epochDayFor(it, timeZone)
+                }
+                // Prefer the exact scheduledDueTimestamp snapshotted on the undone log so nextDueTimestamp restores losslessly.
+                val restoredNextDue = when {
+                    currentHabit.intervalUnit == IntervalUnit.UNSCHEDULED -> null
+                    latestCompletionLog?.scheduledDueTimestamp != null -> latestCompletionLog.scheduledDueTimestamp
+                    previousCompletionLog != null -> HabitScheduler.calculateNextDueAfterCompletion(
+                        completedAtMillis = previousCompletionLog.actualActionTimestamp,
+                        intervalValue = currentHabit.intervalValue,
+                        intervalUnit = currentHabit.intervalUnit,
+                        timeZone = timeZone,
+                        scheduledDays = currentHabit.scheduledDays,
+                        scheduledTimes = currentHabit.scheduledTimes,
+                    )
+
+                    else -> nowMillis
+                }
+
+                val restoredHabit = currentHabit.copy(
+                    lastCompletedEpochDay = restoredLastEpochDay,
+                    lastCompletedTimestamp = restoredLastTimestamp,
+                    nextDueTimestamp = restoredNextDue,
+                    completedCount = nextCount,
+                    updatedAt = nowMillis,
+                )
+
+                if (latestCompletionLog != null) {
+                    repository.deleteCompletionLog(latestCompletionLog.id)
+                }
+                repository.upsertHabit(restoredHabit)
+
+                activeHabitsById = activeHabitsById + (restoredHabit.id to restoredHabit)
+                logsByHabitId = logsByHabitId + (habitId to remainingLogs)
+                syncUiStateFromHabits(activeHabitsById.values.toList(), nowMillis, timeZone)
+            }
+        }
+    }
+
     /** Projects domain [habits] into a sorted, partitioned [HabitUiState] snapshot for the given clock/timezone. */
     private fun syncUiStateFromHabits(
         habits: List<Habit>,
@@ -554,11 +838,41 @@ class HabitViewModel(
             }
         val (completed, remaining) = sortedItems.partition { it.isCompletedToday }
 
+        val selectedId = selectedHabitIdFlow.value
+        val selectedItem = selectedId?.let { id -> sortedItems.firstOrNull { it.id == id } }
+        val detailState = if (selectedItem != null) {
+            val habitLogs = logsByHabitId[selectedItem.id].orEmpty()
+            HabitDetailUiState(
+                habit = selectedItem,
+                weeklyDays = buildWeeklyCalendarDays(habitLogs, nowMillis, timeZone),
+                recentLogs = habitLogs.map { log ->
+                    HabitCompletionLogUiState(
+                        id = log.id,
+                        formattedTimestamp = HabitScheduler.formatLogTimestamp(log.actualActionTimestamp, timeZone),
+                        status = log.status,
+                        statusLabel = HabitScheduler.formatCompletionStatusLabel(log.status),
+                        scheduledDueLabel = log.scheduledDueTimestamp?.let { due ->
+                            "Due ${HabitScheduler.formatLogTimestamp(due, timeZone)}"
+                        },
+                    )
+                },
+                canUndoLatestCompletion = habitLogs.any { it.status != CompletionStatus.MISSED },
+                retroactiveLogDialog = retroactiveDialogState,
+            )
+        } else {
+            if (selectedId != null) {
+                selectedHabitIdFlow.value = null
+                retroactiveDialogState = null
+            }
+            null
+        }
+
         _uiState.update { current ->
             current.copy(
                 habits = sortedItems,
                 remainingToday = remaining,
                 completedToday = completed,
+                selectedHabitDetail = detailState,
                 pendingUndoDelete = when {
                     clearPendingUndo -> null
                     pendingUndoOverride != null -> pendingUndoOverride
@@ -567,6 +881,44 @@ class HabitViewModel(
             )
         }
     }
+
+    /** Builds a rolling 7-day calendar strip ending on the local date for [nowMillis]. */
+    private fun buildWeeklyCalendarDays(
+        logs: List<HabitCompletionLog>,
+        nowMillis: Long,
+        timeZone: TimeZone,
+    ): List<WeeklyCalendarDayUiState> {
+        val today = Instant.fromEpochMilliseconds(nowMillis).toLocalDateTime(timeZone).date
+        val logsByDate = logs.groupBy { log ->
+            Instant.fromEpochMilliseconds(log.actualActionTimestamp).toLocalDateTime(timeZone).date
+        }
+
+        return (6 downTo 0).map { offset ->
+            val date = today.minus(offset, DateTimeUnit.DAY)
+            val dayLogs = logsByDate[date].orEmpty()
+            val completions = dayLogs.count { it.status != CompletionStatus.MISSED }
+            val dayStatus = when {
+                dayLogs.any { it.status == CompletionStatus.COMPLETED_ON_TIME } -> CompletionStatus.COMPLETED_ON_TIME
+                dayLogs.any { it.status == CompletionStatus.COMPLETED_LATE } -> CompletionStatus.COMPLETED_LATE
+                dayLogs.any { it.status == CompletionStatus.MISSED } -> CompletionStatus.MISSED
+                else -> null
+            }
+            WeeklyCalendarDayUiState(
+                date = date,
+                dayOfWeekShort = HabitScheduler.formatShortWeekday(date.dayOfWeek),
+                dayOfMonth = date.day,
+                isToday = date == today,
+                status = dayStatus,
+                completionsOnDay = completions,
+            )
+        }
+    }
+
+    private fun sortLogsDesc(logs: List<HabitCompletionLog>): List<HabitCompletionLog> =
+        logs.sortedWith(
+            compareByDescending<HabitCompletionLog> { it.actualActionTimestamp }
+                .thenByDescending { it.id },
+        )
 
     private fun persistHabit(habit: Habit) {
         viewModelScope.launch {

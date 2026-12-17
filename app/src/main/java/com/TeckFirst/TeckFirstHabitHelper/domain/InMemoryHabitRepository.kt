@@ -13,9 +13,11 @@ import kotlinx.coroutines.flow.map
  */
 class InMemoryHabitRepository(
     initialHabits: List<Habit> = emptyList(),
+    initialLogs: List<HabitCompletionLog> = emptyList(),
 ) : HabitRepository {
 
     private val habitsState = MutableStateFlow(initialHabits.associateBy { it.id })
+    private val logsState = MutableStateFlow(initialLogs)
 
     override fun observeActiveHabits(): Flow<List<Habit>> =
         habitsState.map { map ->
@@ -34,5 +36,30 @@ class InMemoryHabitRepository(
 
     override suspend fun upsertHabit(habit: Habit) {
         habitsState.value = habitsState.value + (habit.id to habit)
+    }
+
+    override fun observeCompletionLogs(habitId: String): Flow<List<HabitCompletionLog>> =
+        logsState.map { list ->
+            list.filter { it.habitId == habitId }
+                .sortedWith(
+                    compareByDescending<HabitCompletionLog> { it.actualActionTimestamp }
+                        .thenByDescending { it.id },
+                )
+        }
+
+    override suspend fun getCompletionLogs(habitId: String): List<HabitCompletionLog> =
+        logsState.value
+            .filter { it.habitId == habitId }
+            .sortedWith(
+                compareByDescending<HabitCompletionLog> { it.actualActionTimestamp }
+                    .thenByDescending { it.id },
+            )
+
+    override suspend fun insertCompletionLog(log: HabitCompletionLog) {
+        logsState.value = logsState.value + log
+    }
+
+    override suspend fun deleteCompletionLog(logId: String) {
+        logsState.value = logsState.value.filterNot { it.id == logId }
     }
 }

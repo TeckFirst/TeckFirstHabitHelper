@@ -1,8 +1,10 @@
 package com.TeckFirst.TeckFirstHabitHelper
 
+import com.TeckFirst.TeckFirstHabitHelper.domain.CompletionStatus
 import com.TeckFirst.TeckFirstHabitHelper.domain.Habit
 import com.TeckFirst.TeckFirstHabitHelper.domain.IntervalUnit
 import kotlinx.datetime.DayOfWeek
+import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalTime
 
 /**
@@ -24,6 +26,51 @@ data class HabitItemUiState(
     val dueStatusBadge: String = "Due now",
     val nextDueTimestamp: Long? = null,
     val completionMessage: String = "",
+)
+
+/**
+ * Immutable UI representation of a single historical completion event displayed on the Habit Detail screen.
+ */
+data class HabitCompletionLogUiState(
+    val id: String,
+    val formattedTimestamp: String,
+    val status: CompletionStatus,
+    val statusLabel: String,
+    val scheduledDueLabel: String? = null,
+)
+
+/**
+ * Immutable UI state for one day cell in the 7-day weekly completion calendar on the Habit Detail screen.
+ */
+data class WeeklyCalendarDayUiState(
+    val date: LocalDate,
+    val dayOfWeekShort: String,
+    val dayOfMonth: Int,
+    val isToday: Boolean,
+    val status: CompletionStatus? = null,
+    val completionsOnDay: Int = 0,
+)
+
+/**
+ * Immutable form state for logging a missed or past completion retroactively.
+ */
+data class RetroactiveLogDialogState(
+    val selectedDate: LocalDate,
+    val selectedTime: LocalTime,
+    val selectedStatus: CompletionStatus = CompletionStatus.COMPLETED_LATE,
+    val showFutureError: Boolean = false,
+)
+
+/**
+ * Immutable UI state for the Habit Detail screen displaying lifetime stats, weekly completion view,
+ * recent history logs, undo-last-check-off control, and retroactive log dialog.
+ */
+data class HabitDetailUiState(
+    val habit: HabitItemUiState,
+    val weeklyDays: List<WeeklyCalendarDayUiState> = emptyList(),
+    val recentLogs: List<HabitCompletionLogUiState> = emptyList(),
+    val canUndoLatestCompletion: Boolean = false,
+    val retroactiveLogDialog: RetroactiveLogDialogState? = null,
 )
 
 /**
@@ -64,6 +111,7 @@ data class DeletedHabitNotice(
  * @property completedToday Subset of [habits] already completed for the active cycle.
  * @property editorDialog Non-null while the Create/Edit dialog is open.
  * @property pendingUndoDelete Non-null while an Undo snackbar should be displayed after soft-deletion.
+ * @property selectedHabitDetail Non-null when the user has navigated into a habit's detail & history view.
  */
 data class HabitUiState(
     val habits: List<HabitItemUiState> = emptyList(),
@@ -71,6 +119,7 @@ data class HabitUiState(
     val completedToday: List<HabitItemUiState> = emptyList(),
     val editorDialog: HabitEditorDialogState? = null,
     val pendingUndoDelete: DeletedHabitNotice? = null,
+    val selectedHabitDetail: HabitDetailUiState? = null,
 ) {
     /** `true` when there are no active habits to display, triggering the empty onboarding state. */
     val isEmpty: Boolean get() = habits.isEmpty()

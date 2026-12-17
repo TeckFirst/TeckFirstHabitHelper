@@ -221,6 +221,124 @@ class HabitDatabaseMigrationTest {
         }
     }
 
+    @Test
+    fun migration3To4_createsHabitCompletionLogsTableAndPreservesV05Habits() {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { jdbcConnection ->
+            jdbcConnection.createStatement().use { stmt ->
+                // Enable foreign key enforcement in SQLite so we also verify the FK constraint works post-migration.
+                stmt.execute("PRAGMA foreign_keys = ON")
+
+                // Exact V3 (V0.5) Room schema for table `habits`
+                stmt.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS `habits` (
+                        `id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `lastCompletedEpochDay` INTEGER,
+                        `completedCount` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `isDeleted` INTEGER NOT NULL,
+                        `intervalValue` INTEGER NOT NULL DEFAULT 1,
+                        `intervalUnit` TEXT NOT NULL DEFAULT 'DAYS',
+                        `lastCompletedTimestamp` INTEGER,
+                        `nextDueTimestamp` INTEGER,
+                        `scheduledDays` TEXT NOT NULL DEFAULT '',
+                        `scheduledTimes` TEXT NOT NULL DEFAULT '',
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+
+                // Seed a V0.5 prescheduled habit row to verify zero data loss
+                stmt.execute(
+                    """
+                    INSERT INTO habits (
+                        id, title, lastCompletedEpochDay, completedCount, updatedAt, isDeleted,
+                        intervalValue, intervalUnit, lastCompletedTimestamp, nextDueTimestamp,
+                        scheduledDays, scheduledTimes
+                    ) VALUES (
+                        'uuid-presched', 'Take Vitamins', 20619, 9, 1781520000000, 0,
+                        1, 'PRESCHEDULED', 1781520000000, 1781546400000,
+                        'MONDAY,WEDNESDAY,FRIDAY', '08:00,18:00'
+                    )
+                    """.trimIndent(),
+                )
+            }
+
+            // Execute Room's real MIGRATION_3_4
+            HabitDatabase.MIGRATION_3_4.migrate(JdbcSQLiteConnection(jdbcConnection))
+
+            // Verify new `habit_completion_logs` schema columns, nullability, and defaults
+            val columns = mutableMapOf<String, ColumnSpec>()
+            jdbcConnection.createStatement().use { stmt ->
+                stmt.executeQuery("PRAGMA table_info(habit_completion_logs)").use { rs ->
+                    while (rs.next()) {
+                        columns[rs.getString("name")] = ColumnSpec(
+                            type = rs.getString("type"),
+                            notNull = rs.getInt("notnull") == 1,
+                            defaultValue = rs.getString("dflt_value"),
+                        )
+                    }
+                }
+            }
+            assertEquals(ColumnSpec("TEXT", notNull = true, defaultValue = null), columns["id"])
+            assertEquals(ColumnSpec("TEXT", notNull = true, defaultValue = null), columns["habitId"])
+            assertEquals(ColumnSpec("INTEGER", notNull = false, defaultValue = null), columns["scheduledDueTimestamp"])
+            assertEquals(ColumnSpec("INTEGER", notNull = true, defaultValue = null), columns["actualActionTimestamp"])
+            assertEquals(ColumnSpec("TEXT", notNull = true, defaultValue = null), columns["status"])
+            assertEquals(ColumnSpec("TEXT", notNull = true, defaultValue = "'android_local'"), columns["sourceDevice"])
+
+            // Verify foreign key to `habits(id)` with ON DELETE CASCADE
+            var hasExpectedFk = false
+            jdbcConnection.createStatement().use { stmt ->
+                stmt.executeQuery("PRAGMA foreign_key_list(habit_completion_logs)").use { rs ->
+                    while (rs.next()) {
+                        if (
+                            rs.getString("table") == "habits" &&
+                            rs.getString("from") == "habitId" &&
+                            rs.getString("to") == "id" &&
+                            rs.getString("on_delete") == "CASCADE"
+                        ) {
+                            hasExpectedFk = true
+                        }
+                    }
+                }
+            }
+            assertTrue("Expected foreign key from habit_completion_logs.habitId -> habits.id", hasExpectedFk)
+
+            // Verify inserting a completion log uses default sourceDevice and preserves the parent V0.5 habit row
+            jdbcConnection.createStatement().use { stmt ->
+                stmt.execute(
+                    """
+                    INSERT INTO habit_completion_logs (id, habitId, scheduledDueTimestamp, actualActionTimestamp, status)
+                    VALUES ('log-1', 'uuid-presched', 1781510400000, 1781510700000, 'COMPLETED_LATE')
+                    """.trimIndent(),
+                )
+                stmt.executeQuery(
+                    "SELECT id, habitId, scheduledDueTimestamp, actualActionTimestamp, status, sourceDevice FROM habit_completion_logs",
+                ).use { rs ->
+                    assertTrue(rs.next())
+                    assertEquals("log-1", rs.getString("id"))
+                    assertEquals("uuid-presched", rs.getString("habitId"))
+                    assertEquals(1781510400000L, rs.getLong("scheduledDueTimestamp"))
+                    assertEquals(1781510700000L, rs.getLong("actualActionTimestamp"))
+                    assertEquals("COMPLETED_LATE", rs.getString("status"))
+                    assertEquals("android_local", rs.getString("sourceDevice"))
+                    assertFalse(rs.next())
+                }
+                stmt.executeQuery(
+                    "SELECT title, scheduledDays, scheduledTimes, completedCount FROM habits WHERE id = 'uuid-presched'",
+                ).use { rs ->
+                    assertTrue(rs.next())
+                    assertEquals("Take Vitamins", rs.getString("title"))
+                    assertEquals("MONDAY,WEDNESDAY,FRIDAY", rs.getString("scheduledDays"))
+                    assertEquals("08:00,18:00", rs.getString("scheduledTimes"))
+                    assertEquals(9, rs.getInt("completedCount"))
+                }
+            }
+        }
+    }
+
     private data class ColumnSpec(
         val type: String,
         val notNull: Boolean,

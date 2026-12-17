@@ -1,11 +1,15 @@
 package com.TeckFirst.TeckFirstHabitHelper
 
+import com.TeckFirst.TeckFirstHabitHelper.data.HabitCompletionLogDao
+import com.TeckFirst.TeckFirstHabitHelper.data.HabitCompletionLogEntity
 import com.TeckFirst.TeckFirstHabitHelper.data.HabitDao
 import com.TeckFirst.TeckFirstHabitHelper.data.HabitEntity
 import com.TeckFirst.TeckFirstHabitHelper.data.RoomHabitRepository
 import com.TeckFirst.TeckFirstHabitHelper.data.toDomain
 import com.TeckFirst.TeckFirstHabitHelper.data.toEntity
+import com.TeckFirst.TeckFirstHabitHelper.domain.CompletionStatus
 import com.TeckFirst.TeckFirstHabitHelper.domain.Habit
+import com.TeckFirst.TeckFirstHabitHelper.domain.HabitCompletionLog
 import com.TeckFirst.TeckFirstHabitHelper.domain.IntervalUnit
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,10 +27,12 @@ import org.junit.Test
 import java.util.UUID
 
 /**
- * Unit tests for [RoomHabitRepository], [HabitEntity] defaults, and domain/entity mappers.
+ * Unit tests for [RoomHabitRepository], [HabitEntity]/[HabitCompletionLogEntity] defaults,
+ * and domain/entity mappers.
  *
- * Uses a lightweight [FakeHabitDao] in place of SQLite to verify active-habit filtering,
- * `updatedAt` ordering, soft-delete lookup via `getHabitById`, and lossless field mapping.
+ * Uses lightweight fake DAOs in place of SQLite to verify active-habit filtering,
+ * `updatedAt` ordering, soft-delete lookup via `getHabitById`, append-only completion log
+ * queries/deletions, and lossless field mapping.
  */
 class RoomHabitRepositoryTest {
 
@@ -53,6 +59,34 @@ class RoomHabitRepositoryTest {
         }
     }
 
+    // Mirrors HabitCompletionLogDao's append-only insert and descending actualActionTimestamp queries.
+    private class FakeHabitCompletionLogDao : HabitCompletionLogDao {
+        private val logs = MutableStateFlow<List<HabitCompletionLogEntity>>(emptyList())
+
+        override suspend fun insert(log: HabitCompletionLogEntity) {
+            require(logs.value.none { it.id == log.id }) { "Duplicate log id: ${log.id}" }
+            logs.value = logs.value + log
+        }
+
+        override fun observeLogsForHabit(habitId: String): Flow<List<HabitCompletionLogEntity>> =
+            logs.map { list ->
+                list.filter { it.habitId == habitId }
+                    .sortedWith(compareByDescending<HabitCompletionLogEntity> { it.actualActionTimestamp }.thenByDescending { it.id })
+            }
+
+        override suspend fun getLogsForHabit(habitId: String): List<HabitCompletionLogEntity> =
+            logs.value
+                .filter { it.habitId == habitId }
+                .sortedWith(compareByDescending<HabitCompletionLogEntity> { it.actualActionTimestamp }.thenByDescending { it.id })
+
+        override suspend fun getLatestLogForHabit(habitId: String): HabitCompletionLogEntity? =
+            getLogsForHabit(habitId).firstOrNull()
+
+        override suspend fun deleteLogById(logId: String) {
+            logs.value = logs.value.filterNot { it.id == logId }
+        }
+    }
+
     @Test
     fun habitEntity_defaultsToUniqueUuidIds1DayIntervalAndNotDeleted() {
         val first = HabitEntity(title = "Daily Walk", updatedAt = 1_000L)
@@ -71,9 +105,31 @@ class RoomHabitRepositoryTest {
     }
 
     @Test
+    fun completionLogEntity_defaultsToUniqueUuidAndAndroidLocalSourceDevice() {
+        val first = HabitCompletionLogEntity(
+            habitId = "habit-1",
+            scheduledDueTimestamp = 1_000L,
+            actualActionTimestamp = 1_000L,
+            status = CompletionStatus.COMPLETED_ON_TIME,
+        )
+        val second = HabitCompletionLogEntity(
+            habitId = "habit-1",
+            scheduledDueTimestamp = 1_000L,
+            actualActionTimestamp = 2_000L,
+            status = CompletionStatus.COMPLETED_LATE,
+        )
+
+        assertNotEquals(first.id, second.id)
+        assertEquals(first.id, UUID.fromString(first.id).toString())
+        assertEquals(HabitCompletionLog.DEFAULT_SOURCE_DEVICE, first.sourceDevice)
+        assertEquals("android_local", first.sourceDevice)
+    }
+
+    @Test
     fun upsertAndReadMultipleHabits_mapsAllV04FieldsAndExcludesSoftDeleted() = runTest {
         val dao = FakeHabitDao()
-        val repository = RoomHabitRepository(dao)
+        val logDao = FakeHabitCompletionLogDao()
+        val repository = RoomHabitRepository(dao, logDao)
         val epochDay = LocalDate(2026, 6, 15).toEpochDays().toLong()
 
         val walk = Habit(
@@ -127,5 +183,36 @@ class RoomHabitRepositoryTest {
         val deletedById = repository.getHabitById(deleted.id)
         assertNotNull(deletedById)
         assertTrue(deletedById!!.isDeleted)
+    }
+
+    @Test
+    fun completionLogs_insertObserveDescendingAndDeleteById() = runTest {
+        val repository = RoomHabitRepository(FakeHabitDao(), FakeHabitCompletionLogDao())
+        val habitId = UUID.randomUUID().toString()
+
+        val olderLog = HabitCompletionLog(
+            id = UUID.randomUUID().toString(),
+            habitId = habitId,
+            scheduledDueTimestamp = 1_000L,
+            actualActionTimestamp = 1_000L,
+            status = CompletionStatus.COMPLETED_ON_TIME,
+        )
+        val newerLog = HabitCompletionLog(
+            id = UUID.randomUUID().toString(),
+            habitId = habitId,
+            scheduledDueTimestamp = 2_000L,
+            actualActionTimestamp = 2_500L,
+            status = CompletionStatus.COMPLETED_LATE,
+        )
+
+        repository.insertCompletionLog(olderLog)
+        repository.insertCompletionLog(newerLog)
+
+        assertEquals(listOf(newerLog, olderLog), repository.getCompletionLogs(habitId))
+        assertEquals(listOf(newerLog, olderLog), repository.observeCompletionLogs(habitId).first())
+        assertEquals(newerLog, newerLog.toEntity().toDomain())
+
+        repository.deleteCompletionLog(newerLog.id)
+        assertEquals(listOf(olderLog), repository.getCompletionLogs(habitId))
     }
 }

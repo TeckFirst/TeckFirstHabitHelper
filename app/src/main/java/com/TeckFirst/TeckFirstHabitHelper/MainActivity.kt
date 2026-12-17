@@ -2,6 +2,7 @@ package com.TeckFirst.TeckFirstHabitHelper
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.clickable
@@ -87,7 +88,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val database = HabitDatabase.getInstance(applicationContext)
-        val repository = RoomHabitRepository(database.habitDao())
+        val repository = RoomHabitRepository(
+            habitDao = database.habitDao(),
+            completionLogDao = database.habitCompletionLogDao(),
+        )
 
         setContent {
             MaterialTheme {
@@ -154,24 +158,61 @@ fun HabitTrackerRoute(
         }
     }
 
-    HabitTrackerScreen(
-        uiState = uiState,
-        snackbarHostState = snackbarHostState,
-        onToggleCompleted = habitViewModel::toggleHabitCompleted,
-        onOpenCreateDialog = habitViewModel::openCreateHabitDialog,
-        onOpenEditDialog = habitViewModel::openEditHabitDialog,
-        onDeleteHabit = habitViewModel::deleteHabit,
-        onDialogTitleChange = habitViewModel::onDialogTitleChange,
-        onDialogIntervalValueChange = habitViewModel::onDialogIntervalValueChange,
-        onDialogIntervalUnitChange = habitViewModel::onDialogIntervalUnitChange,
-        onDialogToggleScheduledDay = habitViewModel::onDialogToggleScheduledDay,
-        onDialogScheduledDaysChange = habitViewModel::onDialogScheduledDaysChange,
-        onDialogAddScheduledTime = habitViewModel::onDialogAddScheduledTime,
-        onDialogRemoveScheduledTime = habitViewModel::onDialogRemoveScheduledTime,
-        onSaveDialog = habitViewModel::saveHabitFromDialog,
-        onDismissDialog = habitViewModel::dismissHabitDialog,
-        modifier = modifier,
-    )
+    val selectedDetail = uiState.selectedHabitDetail
+    BackHandler(enabled = selectedDetail != null) {
+        habitViewModel.closeHabitDetail()
+    }
+
+    if (selectedDetail != null) {
+        HabitDetailScreen(
+            detailState = selectedDetail,
+            onNavigateBack = habitViewModel::closeHabitDetail,
+            onEditHabit = { habitViewModel.openEditHabitDialog(selectedDetail.habit.id) },
+            onUndoLatestCompletion = { habitViewModel.undoLatestCompletion(selectedDetail.habit.id) },
+            onOpenRetroactiveLogDialog = habitViewModel::openRetroactiveLogDialog,
+            onRetroactiveDateChange = habitViewModel::onRetroactiveDateChange,
+            onRetroactiveTimeChange = habitViewModel::onRetroactiveTimeChange,
+            onRetroactiveStatusChange = habitViewModel::onRetroactiveStatusChange,
+            onSaveRetroactiveLog = habitViewModel::saveRetroactiveLogFromDialog,
+            onDismissRetroactiveLog = habitViewModel::dismissRetroactiveLogDialog,
+            modifier = modifier,
+        )
+
+        uiState.editorDialog?.let { dialogState ->
+            HabitEditorDialog(
+                dialogState = dialogState,
+                onTitleChange = habitViewModel::onDialogTitleChange,
+                onIntervalValueChange = habitViewModel::onDialogIntervalValueChange,
+                onIntervalUnitChange = habitViewModel::onDialogIntervalUnitChange,
+                onToggleScheduledDay = habitViewModel::onDialogToggleScheduledDay,
+                onScheduledDaysChange = habitViewModel::onDialogScheduledDaysChange,
+                onAddScheduledTime = habitViewModel::onDialogAddScheduledTime,
+                onRemoveScheduledTime = habitViewModel::onDialogRemoveScheduledTime,
+                onConfirm = habitViewModel::saveHabitFromDialog,
+                onDismiss = habitViewModel::dismissHabitDialog,
+            )
+        }
+    } else {
+        HabitTrackerScreen(
+            uiState = uiState,
+            snackbarHostState = snackbarHostState,
+            onToggleCompleted = habitViewModel::toggleHabitCompleted,
+            onOpenHabitDetail = habitViewModel::openHabitDetail,
+            onOpenCreateDialog = habitViewModel::openCreateHabitDialog,
+            onOpenEditDialog = habitViewModel::openEditHabitDialog,
+            onDeleteHabit = habitViewModel::deleteHabit,
+            onDialogTitleChange = habitViewModel::onDialogTitleChange,
+            onDialogIntervalValueChange = habitViewModel::onDialogIntervalValueChange,
+            onDialogIntervalUnitChange = habitViewModel::onDialogIntervalUnitChange,
+            onDialogToggleScheduledDay = habitViewModel::onDialogToggleScheduledDay,
+            onDialogScheduledDaysChange = habitViewModel::onDialogScheduledDaysChange,
+            onDialogAddScheduledTime = habitViewModel::onDialogAddScheduledTime,
+            onDialogRemoveScheduledTime = habitViewModel::onDialogRemoveScheduledTime,
+            onSaveDialog = habitViewModel::saveHabitFromDialog,
+            onDismissDialog = habitViewModel::dismissHabitDialog,
+            modifier = modifier,
+        )
+    }
 }
 
 /**
@@ -187,6 +228,7 @@ fun HabitTrackerScreen(
     uiState: HabitUiState,
     snackbarHostState: SnackbarHostState,
     onToggleCompleted: (String) -> Unit,
+    onOpenHabitDetail: (String) -> Unit,
     onOpenCreateDialog: () -> Unit,
     onOpenEditDialog: (String) -> Unit,
     onDeleteHabit: (String) -> Unit,
@@ -264,6 +306,7 @@ fun HabitTrackerScreen(
                         HabitRowCard(
                             habit = habit,
                             onToggleCompleted = { onToggleCompleted(habit.id) },
+                            onOpenDetail = { onOpenHabitDetail(habit.id) },
                             onEditClick = { onOpenEditDialog(habit.id) },
                             onDeleteClick = { onDeleteHabit(habit.id) },
                         )
@@ -283,6 +326,7 @@ fun HabitTrackerScreen(
                         HabitRowCard(
                             habit = habit,
                             onToggleCompleted = { onToggleCompleted(habit.id) },
+                            onOpenDetail = { onOpenHabitDetail(habit.id) },
                             onEditClick = { onOpenEditDialog(habit.id) },
                             onDeleteClick = { onDeleteHabit(habit.id) },
                         )
@@ -404,12 +448,16 @@ fun StatusBadge(
 
 /**
  * Interactive card for a single habit displaying its completion checkbox, cadence/schedule label,
- * lifetime completion count, due-status badge, supportive completion banner, and Edit/Delete actions.
+ * lifetime completion count, due-status badge, supportive completion banner, and History/Edit/Delete actions.
+ *
+ * Tapping the checkbox toggles completion; tapping the habit details body or "History" navigates
+ * into [HabitDetailScreen].
  */
 @Composable
 fun HabitRowCard(
     habit: HabitItemUiState,
     onToggleCompleted: () -> Unit,
+    onOpenDetail: () -> Unit,
     onEditClick: () -> Unit,
     onDeleteClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -427,9 +475,7 @@ fun HabitRowCard(
         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onToggleCompleted),
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 Checkbox(
                     checked = habit.isCompletedToday,
@@ -438,7 +484,8 @@ fun HabitRowCard(
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(start = 4.dp),
+                        .clickable(onClick = onOpenDetail)
+                        .padding(start = 4.dp, top = 2.dp, bottom = 2.dp),
                 ) {
                     Text(
                         text = habit.title,
@@ -481,6 +528,9 @@ fun HabitRowCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
             ) {
+                TextButton(onClick = onOpenDetail) {
+                    Text("History")
+                }
                 TextButton(onClick = onEditClick) {
                     Text("Edit")
                 }
@@ -849,6 +899,7 @@ private fun HabitTrackerScreenPopulatedPreview() {
             ),
             snackbarHostState = remember { SnackbarHostState() },
             onToggleCompleted = {},
+            onOpenHabitDetail = {},
             onOpenCreateDialog = {},
             onOpenEditDialog = {},
             onDeleteHabit = {},
