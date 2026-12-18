@@ -228,7 +228,23 @@ object HabitScheduler {
         if (!hasBeenCompleted) return false
 
         val effectiveNextDue = resolveEffectiveNextDueTimestamp(habit, timeZone) ?: return false
-        return nowMillis < effectiveNextDue
+        if (nowMillis >= effectiveNextDue) return false
+
+        // For HOURS/DAYS, ensure the last completion's own cycle has not already elapsed
+        // (e.g., after a guilt-free bounce-back reset forward without completing).
+        val lastCompleted = habit.lastCompletedTimestamp
+        if (lastCompleted != null && (habit.intervalUnit == IntervalUnit.HOURS || habit.intervalUnit == IntervalUnit.DAYS)) {
+            val expectedDueFromCompletion = calculateNextDueAfterCompletion(
+                completedAtMillis = lastCompleted,
+                intervalValue = habit.intervalValue,
+                intervalUnit = habit.intervalUnit,
+                timeZone = timeZone,
+            )
+            if (expectedDueFromCompletion != null && nowMillis >= expectedDueFromCompletion) {
+                return false
+            }
+        }
+        return true
     }
 
     /**
@@ -276,10 +292,6 @@ object HabitScheduler {
             } else {
                 "Next: ${dueDateTime.date.dayOfWeek.shortName()} at $formattedTime"
             }
-        }
-
-        if (!isCompletedForCurrentCycle(habit, nowMillis, timeZone)) {
-            return "Due now"
         }
 
         val effectiveNextDue = resolveEffectiveNextDueTimestamp(habit, timeZone) ?: return "Due now"
