@@ -1,10 +1,15 @@
 package com.TeckFirst.TeckFirstHabitHelper
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -17,6 +22,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -25,6 +32,7 @@ import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -36,6 +44,7 @@ import androidx.compose.material3.TimePicker
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
+import com.TeckFirst.TeckFirstHabitHelper.ui.theme.TeckFirstHebitHelperTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -99,16 +108,21 @@ fun HabitDetailScreen(
                 navigationIcon = {
                     IconButton(
                         onClick = onNavigateBack,
-                        modifier = Modifier.semantics { contentDescription = "Back" },
+                        modifier = Modifier.semantics { contentDescription = "Back to habits" },
                     ) {
-                        Text(
-                            text = "←",
-                            style = MaterialTheme.typography.titleLarge,
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back to habits",
                         )
                     }
                 },
                 actions = {
-                    TextButton(onClick = onEditHabit) {
+                    TextButton(
+                        onClick = onEditHabit,
+                        modifier = Modifier.semantics {
+                            contentDescription = "Edit ${detailState.habit.title}"
+                        },
+                    ) {
                         Text("Edit")
                     }
                 },
@@ -250,14 +264,20 @@ fun HabitDetailOverviewCard(
                 )
             }
 
-            if (habit.isOverdue && habit.recoveryMessage.isNotBlank()) {
+            AnimatedVisibility(
+                visible = habit.isOverdue && habit.recoveryMessage.isNotBlank(),
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
                 Surface(
                     color = MaterialTheme.colorScheme.tertiaryContainer,
                     shape = MaterialTheme.shapes.small,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
-                        modifier = Modifier.padding(12.dp),
+                        modifier = Modifier
+                            .padding(12.dp)
+                            .animateContentSize(),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
@@ -267,7 +287,11 @@ fun HabitDetailOverviewCard(
                         )
                         Button(
                             onClick = onOpenBounceBack,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics {
+                                    contentDescription = "Get back on track for ${habit.title}"
+                                },
                         ) {
                             Text("Get Back on Track")
                         }
@@ -281,14 +305,22 @@ fun HabitDetailOverviewCard(
             ) {
                 Button(
                     onClick = onOpenRetroactiveLogDialog,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .semantics {
+                            contentDescription = "Log past completion for ${habit.title}"
+                        },
                 ) {
                     Text("Log Past")
                 }
                 OutlinedButton(
                     onClick = onUndoLatestCompletion,
                     enabled = canUndoLatestCompletion,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .semantics {
+                            contentDescription = "Undo latest completion for ${habit.title}"
+                        },
                 ) {
                     Text("Undo Last")
                 }
@@ -552,7 +584,7 @@ fun EmptyCompletionHistoryCard(
  * Modal dialog allowing the user to log a past/missed completion retroactively with a
  * chosen date, time, and status tag, while preventing future timestamps.
  */
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class, ExperimentalTime::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalTime::class)
 @Composable
 fun RetroactiveLogDialog(
     dialogState: RetroactiveLogDialogState,
@@ -751,7 +783,7 @@ private fun HabitDetailScreenPopulatedPreview() {
             scheduledDueLabel = "Jun 14, 2026 • 8:00 AM",
         ),
     )
-    MaterialTheme {
+    TeckFirstHebitHelperTheme(darkTheme = false) {
         HabitDetailScreen(
             detailState = HabitDetailUiState(
                 habit = HabitItemUiState(
@@ -784,7 +816,7 @@ private fun HabitDetailScreenPopulatedPreview() {
 @Preview(showBackground = true, name = "Retroactive Log Dialog")
 @Composable
 private fun RetroactiveLogDialogPreview() {
-    MaterialTheme {
+    TeckFirstHebitHelperTheme(darkTheme = true) {
         RetroactiveLogDialog(
             dialogState = RetroactiveLogDialogState(
                 selectedDate = LocalDate(2026, 6, 14),

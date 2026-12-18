@@ -1,6 +1,7 @@
 package com.TeckFirst.TeckFirstHabitHelper
 
-import androidx.room.Room
+import androidx.room3.Room
+import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.TeckFirst.TeckFirstHabitHelper.data.HabitCompletionLogDao
@@ -22,8 +23,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Instrumented Room DAO tests verifying [HabitDao] and [HabitCompletionLogDao] against
- * an in-memory Android SQLite database.
+ * Instrumented Room 3 DAO tests verifying [HabitDao] and [HabitCompletionLogDao] against
+ * an in-memory BundledSQLiteDriver database.
  */
 @RunWith(AndroidJUnit4::class)
 class HabitDaoTest {
@@ -35,8 +36,8 @@ class HabitDaoTest {
     @Before
     fun setUp() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        database = Room.inMemoryDatabaseBuilder(context, HabitDatabase::class.java)
-            .allowMainThreadQueries()
+        database = Room.inMemoryDatabaseBuilder<HabitDatabase>(context = context)
+            .setDriver(BundledSQLiteDriver())
             .build()
         habitDao = database.habitDao()
         completionLogDao = database.habitCompletionLogDao()

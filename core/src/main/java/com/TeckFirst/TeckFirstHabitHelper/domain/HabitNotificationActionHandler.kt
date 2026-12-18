@@ -1,7 +1,10 @@
 package com.TeckFirst.TeckFirstHabitHelper.domain
 
 import kotlinx.datetime.TimeZone
-import java.util.UUID
+import kotlin.time.Clock
+import kotlin.time.ExperimentalTime
+import kotlin.uuid.ExperimentalUuidApi
+import kotlin.uuid.Uuid
 
 /**
  * Pure Kotlin handler for headless notification actions and system-event reminder recovery.
@@ -9,12 +12,13 @@ import java.util.UUID
  * Allows the "Mark Done" notification BroadcastReceiver and boot/time-change receivers to share
  * deterministic, unit-tested business logic without duplicating ViewModel code or requiring an Activity.
  */
+@OptIn(ExperimentalTime::class, ExperimentalUuidApi::class)
 class HabitNotificationActionHandler(
     private val repository: HabitRepository,
     private val reminderScheduler: HabitReminderScheduler = NoOpHabitReminderScheduler,
-    private val currentTimeMillisProvider: () -> Long = { System.currentTimeMillis() },
+    private val currentTimeMillisProvider: () -> Long = { Clock.System.now().toEpochMilliseconds() },
     private val timeZoneProvider: () -> TimeZone = { TimeZone.currentSystemDefault() },
-    private val idGenerator: () -> String = { UUID.randomUUID().toString() },
+    private val idGenerator: () -> String = { Uuid.random().toString() },
 ) {
 
     /**

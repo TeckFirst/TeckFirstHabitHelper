@@ -1,31 +1,32 @@
 package com.TeckFirst.TeckFirstHabitHelper.data
 
-import androidx.room.ColumnInfo
-import androidx.room.Entity
-import androidx.room.PrimaryKey
+import androidx.room3.ColumnInfo
+import androidx.room3.Entity
+import androidx.room3.PrimaryKey
 import com.TeckFirst.TeckFirstHabitHelper.domain.Habit
 import com.TeckFirst.TeckFirstHabitHelper.domain.IntervalUnit
 import kotlinx.datetime.DayOfWeek
 import kotlinx.datetime.LocalTime
-import java.util.UUID
+import kotlin.uuid.ExperimentalUuidApi
+import kotlin.uuid.Uuid
 
 /**
- * Room database entity persisted in the `habits` table (schema version 3).
+ * Room 3 database entity persisted in the `habits` table (schema version 5).
  *
  * Kept separate from the domain [Habit] model so Room annotations do not leak into
  * platform-agnostic domain code. `@ColumnInfo(defaultValue = ...)` values must stay
- * aligned with [HabitDatabase.MIGRATION_1_2] and [HabitDatabase.MIGRATION_2_3] so Room's
- * post-migration schema validation succeeds.
+ * aligned with [HabitDatabase] migrations so Room's post-migration schema validation succeeds.
  *
- * @property id UUID string primary key instead of auto-increment integer to support future cross-device sync.
+ * @property id KMP-compatible UUID string primary key instead of auto-increment integer to support future cross-device sync.
  * @property isDeleted Soft-delete flag (`0` = active, `1` = deleted) used for Undo and future tombstone sync.
  * @property scheduledDays Comma-delimited weekday names converted via [HabitTypeConverters] (empty for non-prescheduled rows).
  * @property scheduledTimes Comma-delimited `HH:mm` times converted via [HabitTypeConverters] (empty for non-prescheduled rows).
  */
+@OptIn(ExperimentalUuidApi::class)
 @Entity(tableName = "habits")
 data class HabitEntity(
     @PrimaryKey
-    val id: String = UUID.randomUUID().toString(),
+    val id: String = Uuid.random().toString(),
     val title: String,
     val lastCompletedEpochDay: Long? = null,
     val completedCount: Int = 0,

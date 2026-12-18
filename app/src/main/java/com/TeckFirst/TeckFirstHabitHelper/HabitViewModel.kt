@@ -3,9 +3,11 @@ package com.TeckFirst.TeckFirstHabitHelper
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.TeckFirst.TeckFirstHabitHelper.domain.BackupImportResult
 import com.TeckFirst.TeckFirstHabitHelper.domain.BounceBackMode
 import com.TeckFirst.TeckFirstHabitHelper.domain.CompletionStatus
 import com.TeckFirst.TeckFirstHabitHelper.domain.Habit
+import com.TeckFirst.TeckFirstHabitHelper.domain.HabitBackupService
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitCompletionLog
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitRecoveryEngine
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitReminderScheduler
@@ -34,24 +36,30 @@ import kotlinx.datetime.TimeZone
 import kotlinx.datetime.minus
 import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
-import java.util.UUID
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
+import kotlin.uuid.ExperimentalUuidApi
+import kotlin.uuid.Uuid
 
 /**
- * Screen-level ViewModel driving the Habit Tracker and Habit Detail screens under MVVM + UDF.
+ * Screen-level ViewModel driving the Habit Tracker, Habit Detail, and Settings screens under MVVM + UDF.
  *
  * Uses manual constructor injection for [repository], clock ([currentTimeMillisProvider]),
- * timezone ([timeZoneProvider]), and UUID generation ([idGenerator]) so interval rollovers,
- * prescheduled slot transitions, completion log history, and CRUD operations are deterministic in unit tests.
+ * timezone ([timeZoneProvider]), UUID generation ([idGenerator]), [reminderScheduler], and
+ * [backupService] so interval rollovers, prescheduled slot transitions, completion log history,
+ * bounce-back recovery, and local JSON backup/restore are deterministic in unit tests.
  */
-@OptIn(ExperimentalCoroutinesApi::class, ExperimentalTime::class)
+@OptIn(ExperimentalCoroutinesApi::class, ExperimentalTime::class, ExperimentalUuidApi::class)
 class HabitViewModel(
     private val repository: HabitRepository = InMemoryHabitRepository(),
     private val currentTimeMillisProvider: () -> Long = { System.currentTimeMillis() },
     private val timeZoneProvider: () -> TimeZone = { TimeZone.currentSystemDefault() },
-    private val idGenerator: () -> String = { UUID.randomUUID().toString() },
+    private val idGenerator: () -> String = { Uuid.random().toString() },
     private val reminderScheduler: HabitReminderScheduler = NoOpHabitReminderScheduler,
+    private val backupService: HabitBackupService = HabitBackupService(
+        repository = repository,
+        clockMillisProvider = currentTimeMillisProvider,
+    ),
 ) : ViewModel() {
 
     // Serializes async repository writes so rapid taps (e.g., toggle + undo + edit) cannot persist out of order.
@@ -456,7 +464,7 @@ class HabitViewModel(
                 )
 
                 existing.lastCompletedTimestamp != null -> HabitScheduler.calculateNextDueAfterCompletion(
-                    completedAtMillis = existing.lastCompletedTimestamp,
+                    completedAtMillis = requireNotNull(existing.lastCompletedTimestamp),
                     intervalValue = safeIntervalValue,
                     intervalUnit = intervalUnit,
                     timeZone = timeZone,
@@ -972,8 +980,9 @@ class HabitViewModel(
         val sortedItems = HabitScheduler.sortedForTime(habits, nowMillis, timeZone)
             .map { habit ->
                 val latestLog = logsByHabitId[habit.id]?.firstOrNull()
+                val lastCompletedAt = habit.lastCompletedTimestamp
                 val wasResetWithoutCompletion = latestLog?.status == CompletionStatus.MISSED &&
-                    (habit.lastCompletedTimestamp == null || latestLog.actualActionTimestamp >= habit.lastCompletedTimestamp)
+                    (lastCompletedAt == null || latestLog.actualActionTimestamp >= lastCompletedAt)
                 val completedForCycle = !wasResetWithoutCompletion &&
                     HabitScheduler.isCompletedForCurrentCycle(habit, nowMillis, timeZone)
                 val overdue = if (completedForCycle) {
@@ -1116,6 +1125,136 @@ class HabitViewModel(
         }
     }
 
+    /** Opens the Settings & local JSON backup screen. */
+    fun openSettings() {
+        selectedHabitIdFlow.value = null
+        retroactiveDialogState = null
+        _uiState.update { current ->
+            current.copy(
+                isSettingsOpen = true,
+                selectedHabitDetail = null,
+            )
+        }
+    }
+
+    /** Closes the Settings screen and clears transient backup feedback notices. */
+    fun closeSettings() {
+        _uiState.update { current ->
+            current.copy(
+                isSettingsOpen = false,
+                backupStatusNotice = null,
+            )
+        }
+    }
+
+    /** Clears the Settings backup status banner once acknowledged. */
+    fun dismissBackupNotice() {
+        _uiState.update { it.copy(backupStatusNotice = null) }
+    }
+
+    /** Updates whether a SAF backup export/import is currently running. */
+    fun setBackupInProgress(inProgress: Boolean) {
+        _uiState.update { it.copy(isBackupInProgress = inProgress) }
+    }
+
+    /**
+     * Produces a deterministic, human-friendly default file name for SAF `CreateDocument`,
+     * e.g. `"teckfirst-habits-backup-2026-06-15.json"`.
+     */
+    fun suggestedBackupFileName(): String {
+        val localDate = Instant.fromEpochMilliseconds(currentTimeMillisProvider())
+            .toLocalDateTime(timeZoneProvider())
+            .date
+        return "teckfirst-habits-backup-$localDate.json"
+    }
+
+    /**
+     * Generates a serialized local JSON backup snapshot of all persisted habits (including
+     * soft-deleted tombstones) and completion logs while holding [persistMutex].
+     */
+    suspend fun createBackupJson(): String = persistMutex.withLock {
+        backupService.exportBackupJson()
+    }
+
+    /** Records the outcome of a SAF JSON backup export write in [uiState]. */
+    fun onBackupExportCompleted(success: Boolean, errorMessage: String? = null) {
+        _uiState.update { current ->
+            current.copy(
+                isBackupInProgress = false,
+                backupStatusNotice = if (success) {
+                    BackupStatusNotice(
+                        message = "Backup exported successfully. Keep this JSON file anywhere safe.",
+                        isError = false,
+                    )
+                } else {
+                    BackupStatusNotice(
+                        message = errorMessage ?: "Could not export backup file.",
+                        isError = true,
+                    )
+                },
+            )
+        }
+    }
+
+    /**
+     * Validates and atomically restores [rawJson] into [repository], refreshes UI caches,
+     * and reschedules local reminders for all restored active habits.
+     */
+    fun importBackupJson(rawJson: String) {
+        _uiState.update { it.copy(isBackupInProgress = true, backupStatusNotice = null) }
+        viewModelScope.launch {
+            val previousActiveIds = activeHabitsById.keys.toSet()
+            val result = persistMutex.withLock {
+                backupService.importBackupJson(rawJson)
+            }
+
+            when (result) {
+                is BackupImportResult.Success -> {
+                    val restoredActive = persistMutex.withLock {
+                        repository.getActiveHabits()
+                    }
+                    val restoredActiveIds = restoredActive.mapTo(mutableSetOf()) { it.id }
+                    // Cancel reminders for habits that no longer exist or are soft-deleted after restore.
+                    previousActiveIds
+                        .filterNot { it in restoredActiveIds }
+                        .forEach { removedId -> reminderScheduler.cancelReminder(removedId) }
+                    reminderScheduler.rescheduleAllReminders(restoredActive)
+
+                    lastDeletedHabit = null
+                    selectedHabitIdFlow.value = null
+                    retroactiveDialogState = null
+                    logsByHabitId = emptyMap()
+                    activeHabitsById = restoredActive.associateBy { it.id }
+                    syncUiStateFromHabits(restoredActive, clearPendingUndo = true)
+
+                    val habitWord = if (result.activeHabitCount == 1) "habit" else "habits"
+                    val logWord = if (result.importedLogCount == 1) "log" else "logs"
+                    _uiState.update { current ->
+                        current.copy(
+                            isBackupInProgress = false,
+                            backupStatusNotice = BackupStatusNotice(
+                                message = "Restored ${result.activeHabitCount} active $habitWord and ${result.importedLogCount} history $logWord.",
+                                isError = false,
+                            ),
+                        )
+                    }
+                }
+
+                is BackupImportResult.Failure -> {
+                    _uiState.update { current ->
+                        current.copy(
+                            isBackupInProgress = false,
+                            backupStatusNotice = BackupStatusNotice(
+                                message = result.reason,
+                                isError = true,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     companion object {
         /** Supportive feedback shown beneath any habit currently marked complete for its active cycle. */
         const val COMPLETION_MESSAGE = "Great job showing up today!"
@@ -1126,7 +1265,7 @@ class HabitViewModel(
             repository: HabitRepository,
             currentTimeMillisProvider: () -> Long = { System.currentTimeMillis() },
             timeZoneProvider: () -> TimeZone = { TimeZone.currentSystemDefault() },
-            idGenerator: () -> String = { UUID.randomUUID().toString() },
+            idGenerator: () -> String = { Uuid.random().toString() },
             reminderScheduler: HabitReminderScheduler = NoOpHabitReminderScheduler,
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")

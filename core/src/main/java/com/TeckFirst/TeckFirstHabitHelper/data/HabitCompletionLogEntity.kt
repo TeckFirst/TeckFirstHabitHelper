@@ -1,21 +1,23 @@
 package com.TeckFirst.TeckFirstHabitHelper.data
 
-import androidx.room.ColumnInfo
-import androidx.room.Entity
-import androidx.room.ForeignKey
-import androidx.room.Index
-import androidx.room.PrimaryKey
+import androidx.room3.ColumnInfo
+import androidx.room3.Entity
+import androidx.room3.ForeignKey
+import androidx.room3.Index
+import androidx.room3.PrimaryKey
 import com.TeckFirst.TeckFirstHabitHelper.domain.CompletionStatus
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitCompletionLog
-import java.util.UUID
+import kotlin.uuid.ExperimentalUuidApi
+import kotlin.uuid.Uuid
 
 /**
- * Append-only Room entity persisted in the `habit_completion_logs` table (schema version 4).
+ * Append-only Room 3 entity persisted in the `habit_completion_logs` table (schema version 4+).
  *
  * Linked to [HabitEntity] via a cascading foreign key on [habitId] and indexed for fast
  * per-habit chronological queries. Kept separate from the domain [HabitCompletionLog] model
  * so Room annotations do not leak into KMP-ready domain logic.
  */
+@OptIn(ExperimentalUuidApi::class)
 @Entity(
     tableName = "habit_completion_logs",
     foreignKeys = [
@@ -36,7 +38,7 @@ import java.util.UUID
 )
 data class HabitCompletionLogEntity(
     @PrimaryKey
-    val id: String = UUID.randomUUID().toString(),
+    val id: String = Uuid.random().toString(),
     val habitId: String,
     val scheduledDueTimestamp: Long? = null,
     val actualActionTimestamp: Long,

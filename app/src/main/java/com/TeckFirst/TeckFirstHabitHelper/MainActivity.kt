@@ -9,10 +9,16 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -27,6 +33,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -37,6 +46,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -76,7 +87,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.TeckFirst.TeckFirstHabitHelper.data.HabitDatabase
+import com.TeckFirst.TeckFirstHabitHelper.data.HabitDatabaseProvider
 import com.TeckFirst.TeckFirstHabitHelper.data.RoomHabitRepository
 import com.TeckFirst.TeckFirstHabitHelper.domain.BounceBackMode
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitRecoveryEngine
@@ -84,8 +95,11 @@ import com.TeckFirst.TeckFirstHabitHelper.domain.HabitScheduler
 import com.TeckFirst.TeckFirstHabitHelper.domain.IntervalUnit
 import com.TeckFirst.TeckFirstHabitHelper.notifications.AndroidHabitReminderScheduler
 import com.TeckFirst.TeckFirstHabitHelper.notifications.HabitNotificationPublisher
+import com.TeckFirst.TeckFirstHabitHelper.ui.theme.TeckFirstHebitHelperTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.datetime.DayOfWeek
 import kotlinx.datetime.LocalTime
 import kotlin.time.Duration.Companion.seconds
@@ -93,23 +107,21 @@ import kotlin.time.Duration.Companion.seconds
 /**
  * Single-activity entry point for TeckFirst Habit Helper.
  *
- * Performs manual dependency wiring for the offline [HabitDatabase] singleton,
- * [RoomHabitRepository], and [HabitViewModel] before hosting the Compose UI tree.
+ * Performs manual dependency wiring for the offline [HabitDatabaseProvider] singleton,
+ * [RoomHabitRepository], [AndroidHabitReminderScheduler], and [HabitViewModel] before
+ * hosting the Compose UI tree inside [TeckFirstHebitHelperTheme].
  */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         HabitNotificationPublisher.ensureChannel(applicationContext)
-        val database = HabitDatabase.getInstance(applicationContext)
-        val repository = RoomHabitRepository(
-            habitDao = database.habitDao(),
-            completionLogDao = database.habitCompletionLogDao(),
-        )
+        val database = HabitDatabaseProvider.getInstance(applicationContext)
+        val repository = RoomHabitRepository(database)
         val reminderScheduler = AndroidHabitReminderScheduler(applicationContext)
 
         setContent {
-            MaterialTheme {
+            TeckFirstHebitHelperTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     val factory = remember(repository, reminderScheduler) {
                         HabitViewModel.factory(
@@ -151,6 +163,7 @@ fun HabitTrackerRoute(
     }
     var showNotificationRationale by remember { mutableStateOf(false) }
     var pendingEnableReminderAfterPermission by remember { mutableStateOf(false) }
+    var pendingImportJson by remember { mutableStateOf<String?>(null) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -168,6 +181,56 @@ fun HabitTrackerRoute(
                     )
                 }
             }
+        }
+    }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        habitViewModel.setBackupInProgress(true)
+        coroutineScope.launch {
+            val exportResult = runCatching {
+                val jsonPayload = habitViewModel.createBackupJson()
+                withContext(Dispatchers.IO) {
+                    val stream = context.contentResolver.openOutputStream(uri)
+                        ?: error("Unable to open destination file.")
+                    stream.bufferedWriter(Charsets.UTF_8).use { writer ->
+                        writer.write(jsonPayload)
+                    }
+                }
+            }
+            habitViewModel.onBackupExportCompleted(
+                success = exportResult.isSuccess,
+                errorMessage = exportResult.exceptionOrNull()?.message,
+            )
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        habitViewModel.setBackupInProgress(true)
+        coroutineScope.launch {
+            val readResult = runCatching {
+                withContext(Dispatchers.IO) {
+                    val stream = context.contentResolver.openInputStream(uri)
+                        ?: error("Unable to open selected backup file.")
+                    stream.bufferedReader(Charsets.UTF_8).use { reader ->
+                        reader.readText()
+                    }
+                }
+            }
+            habitViewModel.setBackupInProgress(false)
+            readResult
+                .onSuccess { jsonText -> pendingImportJson = jsonText }
+                .onFailure { error ->
+                    habitViewModel.onBackupExportCompleted(
+                        success = false,
+                        errorMessage = error.message ?: "Could not read backup file.",
+                    )
+                }
         }
     }
 
@@ -225,64 +288,100 @@ fun HabitTrackerRoute(
     }
 
     val selectedDetail = uiState.selectedHabitDetail
-    BackHandler(enabled = selectedDetail != null) {
-        habitViewModel.closeHabitDetail()
+    BackHandler(enabled = uiState.isSettingsOpen || selectedDetail != null) {
+        when {
+            uiState.isSettingsOpen -> habitViewModel.closeSettings()
+            selectedDetail != null -> habitViewModel.closeHabitDetail()
+        }
     }
 
-    if (selectedDetail != null) {
-        HabitDetailScreen(
-            detailState = selectedDetail,
-            onNavigateBack = habitViewModel::closeHabitDetail,
-            onEditHabit = { habitViewModel.openEditHabitDialog(selectedDetail.habit.id) },
-            onOpenBounceBack = { habitViewModel.openBounceBackDialog(selectedDetail.habit.id) },
-            onUndoLatestCompletion = { habitViewModel.undoLatestCompletion(selectedDetail.habit.id) },
-            onOpenRetroactiveLogDialog = habitViewModel::openRetroactiveLogDialog,
-            onRetroactiveDateChange = habitViewModel::onRetroactiveDateChange,
-            onRetroactiveTimeChange = habitViewModel::onRetroactiveTimeChange,
-            onRetroactiveStatusChange = habitViewModel::onRetroactiveStatusChange,
-            onSaveRetroactiveLog = habitViewModel::saveRetroactiveLogFromDialog,
-            onDismissRetroactiveLog = habitViewModel::dismissRetroactiveLogDialog,
-            modifier = modifier,
-        )
-
-        uiState.editorDialog?.let { dialogState ->
-            HabitEditorDialog(
-                dialogState = dialogState,
-                onTitleChange = habitViewModel::onDialogTitleChange,
-                onIntervalValueChange = habitViewModel::onDialogIntervalValueChange,
-                onIntervalUnitChange = habitViewModel::onDialogIntervalUnitChange,
-                onToggleScheduledDay = habitViewModel::onDialogToggleScheduledDay,
-                onScheduledDaysChange = habitViewModel::onDialogScheduledDaysChange,
-                onAddScheduledTime = habitViewModel::onDialogAddScheduledTime,
-                onRemoveScheduledTime = habitViewModel::onDialogRemoveScheduledTime,
-                onReminderEnabledChange = handleReminderToggle,
-                onReminderMessageChange = habitViewModel::onDialogReminderMessageChange,
-                onConfirm = habitViewModel::saveHabitFromDialog,
-                onDismiss = habitViewModel::dismissHabitDialog,
+    when {
+        uiState.isSettingsOpen -> {
+            HabitSettingsScreen(
+                activeHabitCount = uiState.habits.size,
+                totalCompletions = uiState.totalCompletions,
+                isBackupInProgress = uiState.isBackupInProgress,
+                backupStatusNotice = uiState.backupStatusNotice,
+                onNavigateBack = habitViewModel::closeSettings,
+                onExportBackupClick = {
+                    exportBackupLauncher.launch(habitViewModel.suggestedBackupFileName())
+                },
+                onImportBackupClick = {
+                    importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                },
+                onDismissBackupNotice = habitViewModel::dismissBackupNotice,
+                modifier = modifier,
             )
         }
-    } else {
-        HabitTrackerScreen(
-            uiState = uiState,
-            snackbarHostState = snackbarHostState,
-            onToggleCompleted = habitViewModel::toggleHabitCompleted,
-            onOpenHabitDetail = habitViewModel::openHabitDetail,
-            onOpenBounceBack = habitViewModel::openBounceBackDialog,
-            onOpenCreateDialog = habitViewModel::openCreateHabitDialog,
-            onOpenEditDialog = habitViewModel::openEditHabitDialog,
-            onDeleteHabit = habitViewModel::deleteHabit,
-            onDialogTitleChange = habitViewModel::onDialogTitleChange,
-            onDialogIntervalValueChange = habitViewModel::onDialogIntervalValueChange,
-            onDialogIntervalUnitChange = habitViewModel::onDialogIntervalUnitChange,
-            onDialogToggleScheduledDay = habitViewModel::onDialogToggleScheduledDay,
-            onDialogScheduledDaysChange = habitViewModel::onDialogScheduledDaysChange,
-            onDialogAddScheduledTime = habitViewModel::onDialogAddScheduledTime,
-            onDialogRemoveScheduledTime = habitViewModel::onDialogRemoveScheduledTime,
-            onDialogReminderEnabledChange = handleReminderToggle,
-            onDialogReminderMessageChange = habitViewModel::onDialogReminderMessageChange,
-            onSaveDialog = habitViewModel::saveHabitFromDialog,
-            onDismissDialog = habitViewModel::dismissHabitDialog,
-            modifier = modifier,
+
+        selectedDetail != null -> {
+            HabitDetailScreen(
+                detailState = selectedDetail,
+                onNavigateBack = habitViewModel::closeHabitDetail,
+                onEditHabit = { habitViewModel.openEditHabitDialog(selectedDetail.habit.id) },
+                onOpenBounceBack = { habitViewModel.openBounceBackDialog(selectedDetail.habit.id) },
+                onUndoLatestCompletion = { habitViewModel.undoLatestCompletion(selectedDetail.habit.id) },
+                onOpenRetroactiveLogDialog = habitViewModel::openRetroactiveLogDialog,
+                onRetroactiveDateChange = habitViewModel::onRetroactiveDateChange,
+                onRetroactiveTimeChange = habitViewModel::onRetroactiveTimeChange,
+                onRetroactiveStatusChange = habitViewModel::onRetroactiveStatusChange,
+                onSaveRetroactiveLog = habitViewModel::saveRetroactiveLogFromDialog,
+                onDismissRetroactiveLog = habitViewModel::dismissRetroactiveLogDialog,
+                modifier = modifier,
+            )
+
+            uiState.editorDialog?.let { dialogState ->
+                HabitEditorDialog(
+                    dialogState = dialogState,
+                    onTitleChange = habitViewModel::onDialogTitleChange,
+                    onIntervalValueChange = habitViewModel::onDialogIntervalValueChange,
+                    onIntervalUnitChange = habitViewModel::onDialogIntervalUnitChange,
+                    onToggleScheduledDay = habitViewModel::onDialogToggleScheduledDay,
+                    onScheduledDaysChange = habitViewModel::onDialogScheduledDaysChange,
+                    onAddScheduledTime = habitViewModel::onDialogAddScheduledTime,
+                    onRemoveScheduledTime = habitViewModel::onDialogRemoveScheduledTime,
+                    onReminderEnabledChange = handleReminderToggle,
+                    onReminderMessageChange = habitViewModel::onDialogReminderMessageChange,
+                    onConfirm = habitViewModel::saveHabitFromDialog,
+                    onDismiss = habitViewModel::dismissHabitDialog,
+                )
+            }
+        }
+
+        else -> {
+            HabitTrackerScreen(
+                uiState = uiState,
+                snackbarHostState = snackbarHostState,
+                onToggleCompleted = habitViewModel::toggleHabitCompleted,
+                onOpenHabitDetail = habitViewModel::openHabitDetail,
+                onOpenBounceBack = habitViewModel::openBounceBackDialog,
+                onOpenSettings = habitViewModel::openSettings,
+                onOpenCreateDialog = habitViewModel::openCreateHabitDialog,
+                onOpenEditDialog = habitViewModel::openEditHabitDialog,
+                onDeleteHabit = habitViewModel::deleteHabit,
+                onDialogTitleChange = habitViewModel::onDialogTitleChange,
+                onDialogIntervalValueChange = habitViewModel::onDialogIntervalValueChange,
+                onDialogIntervalUnitChange = habitViewModel::onDialogIntervalUnitChange,
+                onDialogToggleScheduledDay = habitViewModel::onDialogToggleScheduledDay,
+                onDialogScheduledDaysChange = habitViewModel::onDialogScheduledDaysChange,
+                onDialogAddScheduledTime = habitViewModel::onDialogAddScheduledTime,
+                onDialogRemoveScheduledTime = habitViewModel::onDialogRemoveScheduledTime,
+                onDialogReminderEnabledChange = handleReminderToggle,
+                onDialogReminderMessageChange = habitViewModel::onDialogReminderMessageChange,
+                onSaveDialog = habitViewModel::saveHabitFromDialog,
+                onDismissDialog = habitViewModel::dismissHabitDialog,
+                modifier = modifier,
+            )
+        }
+    }
+
+    pendingImportJson?.let { rawJson ->
+        ConfirmBackupImportDialog(
+            onConfirm = {
+                pendingImportJson = null
+                habitViewModel.importBackupJson(rawJson)
+            },
+            onDismiss = { pendingImportJson = null },
         )
     }
 
@@ -330,6 +429,7 @@ fun HabitTrackerScreen(
     onToggleCompleted: (String) -> Unit,
     onOpenHabitDetail: (String) -> Unit,
     onOpenBounceBack: (String) -> Unit,
+    onOpenSettings: () -> Unit,
     onOpenCreateDialog: () -> Unit,
     onOpenEditDialog: (String) -> Unit,
     onDeleteHabit: (String) -> Unit,
@@ -351,6 +451,19 @@ fun HabitTrackerScreen(
         topBar = {
             TopAppBar(
                 title = { Text("TeckFirst Habit Helper") },
+                actions = {
+                    IconButton(
+                        onClick = onOpenSettings,
+                        modifier = Modifier.semantics {
+                            contentDescription = "Open settings and backup"
+                        },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = "Settings and backup",
+                        )
+                    }
+                },
             )
         },
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
@@ -359,9 +472,9 @@ fun HabitTrackerScreen(
                 onClick = onOpenCreateDialog,
                 modifier = Modifier.semantics { contentDescription = "Add habit" },
             ) {
-                Text(
-                    text = "+",
-                    style = MaterialTheme.typography.headlineMedium,
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = "Add habit",
                 )
             }
         },
@@ -423,6 +536,7 @@ fun HabitTrackerScreen(
                             onGetBackOnTrack = { onOpenBounceBack(habit.id) },
                             onEditClick = { onOpenEditDialog(habit.id) },
                             onDeleteClick = { onDeleteHabit(habit.id) },
+                            modifier = Modifier.animateItem(),
                         )
                     }
                 }
@@ -444,6 +558,7 @@ fun HabitTrackerScreen(
                             onGetBackOnTrack = { onOpenBounceBack(habit.id) },
                             onEditClick = { onOpenEditDialog(habit.id) },
                             onDeleteClick = { onDeleteHabit(habit.id) },
+                            modifier = Modifier.animateItem(),
                         )
                     }
                 }
@@ -623,17 +738,25 @@ fun HabitRowCard(
     onDeleteClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val containerColor = when {
+    val targetContainerColor = when {
         habit.isCompletedToday -> MaterialTheme.colorScheme.surfaceContainerHighest
         habit.isOverdue -> MaterialTheme.colorScheme.surfaceContainerHigh
         else -> MaterialTheme.colorScheme.surfaceContainerLow
     }
+    val containerColor by animateColorAsState(
+        targetValue = targetContainerColor,
+        label = "habitCardContainerColor",
+    )
 
     Card(
         modifier = modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = containerColor),
     ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+        Column(
+            modifier = Modifier
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .animateContentSize(),
+        ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth(),
@@ -641,11 +764,21 @@ fun HabitRowCard(
                 Checkbox(
                     checked = habit.isCompletedToday,
                     onCheckedChange = { onToggleCompleted() },
+                    modifier = Modifier.semantics {
+                        contentDescription = if (habit.isCompletedToday) {
+                            "Mark ${habit.title} as not completed"
+                        } else {
+                            "Mark ${habit.title} as completed"
+                        }
+                    },
                 )
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .clickable(onClick = onOpenDetail)
+                        .clickable(
+                            onClickLabel = "Open history for ${habit.title}",
+                            onClick = onOpenDetail,
+                        )
                         .padding(start = 4.dp, top = 2.dp, bottom = 2.dp),
                 ) {
                     Text(
@@ -684,7 +817,11 @@ fun HabitRowCard(
                     }
                 }
             }
-            if (habit.isOverdue && habit.recoveryMessage.isNotBlank()) {
+            AnimatedVisibility(
+                visible = habit.isOverdue && habit.recoveryMessage.isNotBlank(),
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
                 Surface(
                     color = MaterialTheme.colorScheme.tertiaryContainer,
                     shape = MaterialTheme.shapes.small,
@@ -703,14 +840,22 @@ fun HabitRowCard(
                         )
                         Button(
                             onClick = onGetBackOnTrack,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics {
+                                    contentDescription = "Get back on track for ${habit.title}"
+                                },
                         ) {
                             Text("Get Back on Track")
                         }
                     }
                 }
             }
-            if (habit.isCompletedToday && habit.completionMessage.isNotBlank()) {
+            AnimatedVisibility(
+                visible = habit.isCompletedToday && habit.completionMessage.isNotBlank(),
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
                 Surface(
                     color = MaterialTheme.colorScheme.primaryContainer,
                     shape = MaterialTheme.shapes.small,
@@ -730,10 +875,20 @@ fun HabitRowCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
             ) {
-                TextButton(onClick = onOpenDetail) {
+                TextButton(
+                    onClick = onOpenDetail,
+                    modifier = Modifier.semantics {
+                        contentDescription = "View history for ${habit.title}"
+                    },
+                ) {
                     Text("History")
                 }
-                TextButton(onClick = onEditClick) {
+                TextButton(
+                    onClick = onEditClick,
+                    modifier = Modifier.semantics {
+                        contentDescription = "Edit ${habit.title}"
+                    },
+                ) {
                     Text("Edit")
                 }
                 TextButton(
@@ -741,6 +896,9 @@ fun HabitRowCard(
                     colors = ButtonDefaults.textButtonColors(
                         contentColor = MaterialTheme.colorScheme.error,
                     ),
+                    modifier = Modifier.semantics {
+                        contentDescription = "Delete ${habit.title}"
+                    },
                 ) {
                     Text("Delete")
                 }
@@ -785,7 +943,7 @@ fun EmptyHabitsState(
  * (prescheduled weekdays + multiple time-of-day chips via Material 3 `TimePicker`) modes,
  * with live schedule preview and inline validation feedback.
  */
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HabitEditorDialog(
     dialogState: HabitEditorDialogState,
@@ -1174,7 +1332,12 @@ private fun DayOfWeek.shortChipLabel(): String = when (this) {
     DayOfWeek.SUNDAY -> "Sun"
 }
 
-@Preview(showBackground = true, name = "Prescheduled & Interval Tracker - Populated with Bounce-Back")
+@Preview(showBackground = true, name = "Habit Tracker - Light Mode")
+@Preview(
+    showBackground = true,
+    uiMode = android.content.res.Configuration.UI_MODE_NIGHT_YES,
+    name = "Habit Tracker - Dark Mode",
+)
 @Composable
 private fun HabitTrackerScreenPopulatedPreview() {
     val dueNow = listOf(
@@ -1219,7 +1382,7 @@ private fun HabitTrackerScreenPopulatedPreview() {
             completionMessage = HabitViewModel.COMPLETION_MESSAGE,
         ),
     )
-    MaterialTheme {
+    TeckFirstHebitHelperTheme {
         HabitTrackerScreen(
             uiState = HabitUiState(
                 habits = dueNow + completed,
@@ -1231,6 +1394,7 @@ private fun HabitTrackerScreenPopulatedPreview() {
             onToggleCompleted = {},
             onOpenHabitDetail = {},
             onOpenBounceBack = {},
+            onOpenSettings = {},
             onOpenCreateDialog = {},
             onOpenEditDialog = {},
             onDeleteHabit = {},
@@ -1252,7 +1416,7 @@ private fun HabitTrackerScreenPopulatedPreview() {
 @Preview(showBackground = true, name = "Bounce-Back Recovery Dialog")
 @Composable
 private fun BounceBackRecoveryDialogPreview() {
-    MaterialTheme {
+    TeckFirstHebitHelperTheme {
         BounceBackRecoveryDialog(
             dialogState = BounceBackDialogState(
                 habitId = "1",
@@ -1271,7 +1435,7 @@ private fun BounceBackRecoveryDialogPreview() {
 @Preview(showBackground = true, name = "Habit Editor Dialog - Prescheduled with Reminder")
 @Composable
 private fun HabitEditorDialogPrescheduledPreview() {
-    MaterialTheme {
+    TeckFirstHebitHelperTheme {
         HabitEditorDialog(
             dialogState = HabitEditorDialogState(
                 draftTitle = "Take Vitamins",
@@ -1299,7 +1463,7 @@ private fun HabitEditorDialogPrescheduledPreview() {
 @Preview(showBackground = true, name = "Notification Permission Rationale Dialog")
 @Composable
 private fun NotificationPermissionRationaleDialogPreview() {
-    MaterialTheme {
+    TeckFirstHebitHelperTheme {
         NotificationPermissionRationaleDialog(
             onConfirm = {},
             onDismiss = {},

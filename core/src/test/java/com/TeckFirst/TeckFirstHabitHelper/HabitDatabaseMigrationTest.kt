@@ -4,6 +4,7 @@ import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.SQLiteStatement
 import com.TeckFirst.TeckFirstHabitHelper.data.HabitDatabase
 import com.TeckFirst.TeckFirstHabitHelper.domain.IntervalUnit
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -23,7 +24,7 @@ import java.sql.DriverManager
 class HabitDatabaseMigrationTest {
 
     @Test
-    fun migration1To2_preservesExistingHabitsAndDefaultsIntervalTo1Day() {
+    fun migration1To2_preservesExistingHabitsAndDefaultsIntervalTo1Day() = runTest {
         // Use an in-memory JDBC SQLite database so schema migrations run fast in local unit tests.
         DriverManager.getConnection("jdbc:sqlite::memory:").use { jdbcConnection ->
             jdbcConnection.createStatement().use { stmt ->
@@ -119,7 +120,7 @@ class HabitDatabaseMigrationTest {
     }
 
     @Test
-    fun migration2To3_preservesExistingV04HabitsAndDefaultsScheduledColumns() {
+    fun migration2To3_preservesExistingV04HabitsAndDefaultsScheduledColumns() = runTest {
         DriverManager.getConnection("jdbc:sqlite::memory:").use { jdbcConnection ->
             jdbcConnection.createStatement().use { stmt ->
                 // Exact V2 (V0.4) Room schema for table `habits`
@@ -222,7 +223,7 @@ class HabitDatabaseMigrationTest {
     }
 
     @Test
-    fun migration3To4_createsHabitCompletionLogsTableAndPreservesV05Habits() {
+    fun migration3To4_createsHabitCompletionLogsTableAndPreservesV05Habits() = runTest {
         DriverManager.getConnection("jdbc:sqlite::memory:").use { jdbcConnection ->
             jdbcConnection.createStatement().use { stmt ->
                 // Enable foreign key enforcement in SQLite so we also verify the FK constraint works post-migration.
@@ -340,7 +341,7 @@ class HabitDatabaseMigrationTest {
     }
 
     @Test
-    fun migration4To5_addsReminderColumnsAndPreservesV06HabitsAndLogs() {
+    fun migration4To5_addsReminderColumnsAndPreservesV06HabitsAndLogs() = runTest {
         DriverManager.getConnection("jdbc:sqlite::memory:").use { jdbcConnection ->
             jdbcConnection.createStatement().use { stmt ->
                 // Exact V4 (V0.6) Room schema for `habits` and `habit_completion_logs`

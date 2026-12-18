@@ -154,17 +154,20 @@ object HabitScheduler {
             val candidateDate = startDate.plus(dayOffset, DateTimeUnit.DAY)
             if (candidateDate.dayOfWeek !in scheduledDays) continue
 
-            for (time in sortedTimes) {
-                val slotMillis = LocalDateTime(candidateDate, time)
-                    .toInstant(timeZone)
-                    .toEpochMilliseconds()
-                val matches = if (includeExactMatch) {
-                    slotMillis >= referenceMillis
-                } else {
-                    slotMillis > referenceMillis
+            // Resolve and sort candidate instants chronologically for this date so DST spring-forward
+            // gaps (where a nonexistent time like 02:30 shifts after 03:00) still pick the earliest instant.
+            val earliestMatchingSlot = sortedTimes
+                .map { time ->
+                    LocalDateTime(candidateDate, time)
+                        .toInstant(timeZone)
+                        .toEpochMilliseconds()
                 }
-                if (matches) return slotMillis
-            }
+                .filter { slotMillis ->
+                    if (includeExactMatch) slotMillis >= referenceMillis else slotMillis > referenceMillis
+                }
+                .minOrNull()
+
+            if (earliestMatchingSlot != null) return earliestMatchingSlot
         }
         return null
     }

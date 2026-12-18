@@ -5,11 +5,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
 
 /**
- * Lightweight in-memory [HabitRepository] backed by a [MutableStateFlow].
+ * Lightweight in-memory [HabitRepository] backed by [MutableStateFlow].
  *
- * Mirrors [com.TeckFirst.TeckFirstHabitHelper.data.HabitDao] soft-delete filtering and
- * descending `updatedAt` ordering so ViewModel unit tests and previews behave consistently
- * with Room without requiring SQLite.
+ * Mirrors [com.TeckFirst.TeckFirstHabitHelper.data.HabitDao] soft-delete filtering,
+ * descending `updatedAt` ordering, and atomic backup replacement so unit tests and
+ * Compose previews behave consistently with Room without requiring SQLite.
  */
 class InMemoryHabitRepository(
     initialHabits: List<Habit> = emptyList(),
@@ -30,6 +30,10 @@ class InMemoryHabitRepository(
         habitsState.value.values
             .filterNot { it.isDeleted }
             .sortedByDescending { it.updatedAt }
+
+    override suspend fun getAllHabitsIncludingDeleted(): List<Habit> =
+        habitsState.value.values
+            .sortedWith(compareByDescending<Habit> { it.updatedAt }.thenBy { it.id })
 
     // Intentionally returns soft-deleted entries as well to match HabitDao.getById for Undo/sync.
     override suspend fun getHabitById(id: String): Habit? = habitsState.value[id]
@@ -55,11 +59,23 @@ class InMemoryHabitRepository(
                     .thenByDescending { it.id },
             )
 
+    override suspend fun getAllCompletionLogs(): List<HabitCompletionLog> =
+        logsState.value
+            .sortedWith(
+                compareByDescending<HabitCompletionLog> { it.actualActionTimestamp }
+                    .thenByDescending { it.id },
+            )
+
     override suspend fun insertCompletionLog(log: HabitCompletionLog) {
         logsState.value = logsState.value + log
     }
 
     override suspend fun deleteCompletionLog(logId: String) {
         logsState.value = logsState.value.filterNot { it.id == logId }
+    }
+
+    override suspend fun replaceAllData(habits: List<Habit>, logs: List<HabitCompletionLog>) {
+        habitsState.value = habits.associateBy { it.id }
+        logsState.value = logs.toList()
     }
 }

@@ -122,7 +122,15 @@ data class BounceBackDialogState(
 )
 
 /**
- * Single source of truth for the Habit Tracker screen under Unidirectional Data Flow (UDF).
+ * Immutable status feedback shown on the Settings screen after exporting or importing a JSON backup.
+ */
+data class BackupStatusNotice(
+    val message: String,
+    val isError: Boolean = false,
+)
+
+/**
+ * Single source of truth for the Habit Tracker, Habit Detail, and Settings screens under UDF.
  *
  * @property habits All active habits sorted with due/upcoming items first, then completed items.
  * @property remainingToday Subset of [habits] not yet completed for the active cycle.
@@ -133,6 +141,9 @@ data class BounceBackDialogState(
  * @property pendingRecoveryMessage Non-null while a supportive bounce-back confirmation snackbar should be shown.
  * @property overdueBannerMessage Non-blank encouragement banner copy when one or more habits are overdue.
  * @property selectedHabitDetail Non-null when the user has navigated into a habit's detail & history view.
+ * @property isSettingsOpen `true` when the user has navigated to the Settings & local backup screen.
+ * @property isBackupInProgress `true` while a JSON backup export or import operation is running.
+ * @property backupStatusNotice Non-null feedback banner displayed after a backup export or import finishes.
  */
 data class HabitUiState(
     val habits: List<HabitItemUiState> = emptyList(),
@@ -144,6 +155,9 @@ data class HabitUiState(
     val pendingRecoveryMessage: String? = null,
     val overdueBannerMessage: String = "",
     val selectedHabitDetail: HabitDetailUiState? = null,
+    val isSettingsOpen: Boolean = false,
+    val isBackupInProgress: Boolean = false,
+    val backupStatusNotice: BackupStatusNotice? = null,
 ) {
     /** `true` when there are no active habits to display, triggering the empty onboarding state. */
     val isEmpty: Boolean get() = habits.isEmpty()

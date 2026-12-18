@@ -4,7 +4,7 @@ import android.app.AlarmManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import com.TeckFirst.TeckFirstHabitHelper.data.HabitDatabase
+import com.TeckFirst.TeckFirstHabitHelper.data.HabitDatabaseProvider
 import com.TeckFirst.TeckFirstHabitHelper.data.RoomHabitRepository
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitNotificationActionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -27,11 +27,8 @@ class HabitBootReceiver : BroadcastReceiver() {
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 HabitNotificationPublisher.ensureChannel(appContext)
-                val database = HabitDatabase.getInstance(appContext)
-                val repository = RoomHabitRepository(
-                    habitDao = database.habitDao(),
-                    completionLogDao = database.habitCompletionLogDao(),
-                )
+                val database = HabitDatabaseProvider.getInstance(appContext)
+                val repository = RoomHabitRepository(database)
                 val handler = HabitNotificationActionHandler(
                     repository = repository,
                     reminderScheduler = AndroidHabitReminderScheduler(appContext),

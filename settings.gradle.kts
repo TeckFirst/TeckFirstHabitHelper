@@ -23,5 +23,5 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "TeckFirst Habit Helper"
+include(":core")
 include(":app")
- 

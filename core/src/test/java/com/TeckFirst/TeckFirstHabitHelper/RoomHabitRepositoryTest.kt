@@ -24,7 +24,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.UUID
+import kotlin.uuid.ExperimentalUuidApi
+import kotlin.uuid.Uuid
 
 /**
  * Unit tests for [RoomHabitRepository], [HabitEntity]/[HabitCompletionLogEntity] defaults,
@@ -34,6 +35,7 @@ import java.util.UUID
  * `updatedAt` ordering, soft-delete lookup via `getHabitById`, append-only completion log
  * queries/deletions, and lossless field mapping.
  */
+@OptIn(ExperimentalUuidApi::class)
 class RoomHabitRepositoryTest {
 
     // Mirrors HabitDao's SQL clauses (WHERE isDeleted = 0 ORDER BY updatedAt DESC) in memory.
@@ -52,10 +54,22 @@ class RoomHabitRepositoryTest {
                 .filterNot { it.isDeleted }
                 .sortedByDescending { it.updatedAt }
 
+        override suspend fun getAllHabits(): List<HabitEntity> =
+            entities.value.values
+                .sortedWith(compareByDescending<HabitEntity> { it.updatedAt }.thenBy { it.id })
+
         override suspend fun getById(id: String): HabitEntity? = entities.value[id]
 
         override suspend fun upsert(habit: HabitEntity) {
             entities.value = entities.value + (habit.id to habit)
+        }
+
+        override suspend fun upsertAll(habits: List<HabitEntity>) {
+            entities.value = entities.value + habits.associateBy { it.id }
+        }
+
+        override suspend fun deleteAllHabits() {
+            entities.value = emptyMap()
         }
     }
 
@@ -66,6 +80,10 @@ class RoomHabitRepositoryTest {
         override suspend fun insert(log: HabitCompletionLogEntity) {
             require(logs.value.none { it.id == log.id }) { "Duplicate log id: ${log.id}" }
             logs.value = logs.value + log
+        }
+
+        override suspend fun insertAll(logs: List<HabitCompletionLogEntity>) {
+            logs.forEach { insert(it) }
         }
 
         override fun observeLogsForHabit(habitId: String): Flow<List<HabitCompletionLogEntity>> =
@@ -79,11 +97,19 @@ class RoomHabitRepositoryTest {
                 .filter { it.habitId == habitId }
                 .sortedWith(compareByDescending<HabitCompletionLogEntity> { it.actualActionTimestamp }.thenByDescending { it.id })
 
+        override suspend fun getAllLogs(): List<HabitCompletionLogEntity> =
+            logs.value
+                .sortedWith(compareByDescending<HabitCompletionLogEntity> { it.actualActionTimestamp }.thenByDescending { it.id })
+
         override suspend fun getLatestLogForHabit(habitId: String): HabitCompletionLogEntity? =
             getLogsForHabit(habitId).firstOrNull()
 
         override suspend fun deleteLogById(logId: String) {
             logs.value = logs.value.filterNot { it.id == logId }
+        }
+
+        override suspend fun deleteAllLogs() {
+            logs.value = emptyList()
         }
     }
 
@@ -93,8 +119,8 @@ class RoomHabitRepositoryTest {
         val second = HabitEntity(title = "Meditate", updatedAt = 2_000L)
 
         assertNotEquals(first.id, second.id)
-        assertEquals(first.id, UUID.fromString(first.id).toString())
-        assertEquals(second.id, UUID.fromString(second.id).toString())
+        assertEquals(first.id, Uuid.parse(first.id).toString())
+        assertEquals(second.id, Uuid.parse(second.id).toString())
         assertEquals(1, first.intervalValue)
         assertEquals(IntervalUnit.DAYS, first.intervalUnit)
         assertNull(first.lastCompletedEpochDay)
@@ -120,7 +146,7 @@ class RoomHabitRepositoryTest {
         )
 
         assertNotEquals(first.id, second.id)
-        assertEquals(first.id, UUID.fromString(first.id).toString())
+        assertEquals(first.id, Uuid.parse(first.id).toString())
         assertEquals(HabitCompletionLog.DEFAULT_SOURCE_DEVICE, first.sourceDevice)
         assertEquals("android_local", first.sourceDevice)
     }
@@ -133,7 +159,7 @@ class RoomHabitRepositoryTest {
         val epochDay = LocalDate(2026, 6, 15).toEpochDays().toLong()
 
         val walk = Habit(
-            id = UUID.randomUUID().toString(),
+            id = Uuid.random().toString(),
             title = "Daily Walk",
             intervalValue = 1,
             intervalUnit = IntervalUnit.DAYS,
@@ -145,7 +171,7 @@ class RoomHabitRepositoryTest {
             isDeleted = false,
         )
         val hydrate = Habit(
-            id = UUID.randomUUID().toString(),
+            id = Uuid.random().toString(),
             title = "Hydrate",
             intervalValue = 7,
             intervalUnit = IntervalUnit.HOURS,
@@ -157,7 +183,7 @@ class RoomHabitRepositoryTest {
             isDeleted = false,
         )
         val deleted = Habit(
-            id = UUID.randomUUID().toString(),
+            id = Uuid.random().toString(),
             title = "Archived Habit",
             intervalValue = 3,
             intervalUnit = IntervalUnit.DAYS,
@@ -188,17 +214,17 @@ class RoomHabitRepositoryTest {
     @Test
     fun completionLogs_insertObserveDescendingAndDeleteById() = runTest {
         val repository = RoomHabitRepository(FakeHabitDao(), FakeHabitCompletionLogDao())
-        val habitId = UUID.randomUUID().toString()
+        val habitId = Uuid.random().toString()
 
         val olderLog = HabitCompletionLog(
-            id = UUID.randomUUID().toString(),
+            id = Uuid.random().toString(),
             habitId = habitId,
             scheduledDueTimestamp = 1_000L,
             actualActionTimestamp = 1_000L,
             status = CompletionStatus.COMPLETED_ON_TIME,
         )
         val newerLog = HabitCompletionLog(
-            id = UUID.randomUUID().toString(),
+            id = Uuid.random().toString(),
             habitId = habitId,
             scheduledDueTimestamp = 2_000L,
             actualActionTimestamp = 2_500L,
