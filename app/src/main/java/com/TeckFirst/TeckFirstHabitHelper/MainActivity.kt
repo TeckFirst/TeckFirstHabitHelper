@@ -46,6 +46,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
@@ -53,6 +55,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -67,6 +70,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -95,6 +99,7 @@ import com.TeckFirst.TeckFirstHabitHelper.data.HabitDatabaseProvider
 import com.TeckFirst.TeckFirstHabitHelper.data.RoomHabitRepository
 import com.TeckFirst.TeckFirstHabitHelper.data.SharedPreferencesThemePreferenceRepository
 import com.TeckFirst.TeckFirstHabitHelper.domain.BounceBackMode
+import com.TeckFirst.TeckFirstHabitHelper.domain.HabitEndType
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitRecoveryEngine
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitScheduler
 import com.TeckFirst.TeckFirstHabitHelper.domain.IntervalUnit
@@ -106,8 +111,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.DayOfWeek
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.LocalTime
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toInstant
+import kotlinx.datetime.toLocalDateTime
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.ExperimentalTime
+import kotlin.time.Instant
 
 /**
  * Single-activity entry point for TeckFirst Habit Helper.
@@ -347,6 +359,9 @@ fun HabitTrackerRoute(
                 onNavigateBack = habitViewModel::closeHabitDetail,
                 onEditHabit = { habitViewModel.openEditHabitDialog(selectedDetail.habit.id) },
                 onOpenBounceBack = { habitViewModel.openBounceBackDialog(selectedDetail.habit.id) },
+                onChooseMakeUp = { habitViewModel.chooseTemporaryMakeUp(selectedDetail.habit.id) },
+                onExtendDeadline = { habitViewModel.extendTemporaryDeadline(selectedDetail.habit.id) },
+                onLogMakeUpSession = { habitViewModel.completeMakeUpSession(selectedDetail.habit.id) },
                 onUndoLatestCompletion = { habitViewModel.undoLatestCompletion(selectedDetail.habit.id) },
                 onOpenRetroactiveLogDialog = habitViewModel::openRetroactiveLogDialog,
                 onRetroactiveDateChange = habitViewModel::onRetroactiveDateChange,
@@ -367,6 +382,9 @@ fun HabitTrackerRoute(
                     onScheduledDaysChange = habitViewModel::onDialogScheduledDaysChange,
                     onAddScheduledTime = habitViewModel::onDialogAddScheduledTime,
                     onRemoveScheduledTime = habitViewModel::onDialogRemoveScheduledTime,
+                    onEndTypeChange = habitViewModel::onDialogEndTypeChange,
+                    onTargetSessionsChange = habitViewModel::onDialogTargetSessionsChange,
+                    onEndDateChange = habitViewModel::onDialogEndDateChange,
                     onReminderEnabledChange = handleReminderToggle,
                     onReminderMessageChange = habitViewModel::onDialogReminderMessageChange,
                     onConfirm = habitViewModel::saveHabitFromDialog,
@@ -382,6 +400,9 @@ fun HabitTrackerRoute(
                 onToggleCompleted = habitViewModel::toggleHabitCompleted,
                 onOpenHabitDetail = habitViewModel::openHabitDetail,
                 onOpenBounceBack = habitViewModel::openBounceBackDialog,
+                onChooseTemporaryMakeUp = habitViewModel::chooseTemporaryMakeUp,
+                onExtendTemporaryDeadline = habitViewModel::extendTemporaryDeadline,
+                onCompleteMakeUpSession = habitViewModel::completeMakeUpSession,
                 onOpenSettings = habitViewModel::openSettings,
                 onOpenCreateDialog = habitViewModel::openCreateHabitDialog,
                 onOpenEditDialog = habitViewModel::openEditHabitDialog,
@@ -393,6 +414,9 @@ fun HabitTrackerRoute(
                 onDialogScheduledDaysChange = habitViewModel::onDialogScheduledDaysChange,
                 onDialogAddScheduledTime = habitViewModel::onDialogAddScheduledTime,
                 onDialogRemoveScheduledTime = habitViewModel::onDialogRemoveScheduledTime,
+                onDialogEndTypeChange = habitViewModel::onDialogEndTypeChange,
+                onDialogTargetSessionsChange = habitViewModel::onDialogTargetSessionsChange,
+                onDialogEndDateChange = habitViewModel::onDialogEndDateChange,
                 onDialogReminderEnabledChange = handleReminderToggle,
                 onDialogReminderMessageChange = habitViewModel::onDialogReminderMessageChange,
                 onSaveDialog = habitViewModel::saveHabitFromDialog,
@@ -421,6 +445,12 @@ fun HabitTrackerRoute(
             onResetForward = {
                 habitViewModel.recoverHabit(recoveryDialog.habitId, BounceBackMode.RESET_FORWARD)
             },
+            onChooseMakeUp = {
+                habitViewModel.chooseTemporaryMakeUp(recoveryDialog.habitId)
+            },
+            onExtendDeadline = {
+                habitViewModel.extendTemporaryDeadline(recoveryDialog.habitId)
+            },
             onDismiss = habitViewModel::dismissBounceBackDialog,
         )
     }
@@ -446,7 +476,8 @@ fun HabitTrackerRoute(
  *
  * Displays either [EmptyHabitsState] or a scrollable `LazyColumn` containing
  * [TotalCompletionsCard], an optional [OverdueRecoveryBannerCard], a "Due Now" section,
- * a "Completed" section, and the optional [HabitEditorDialog].
+ * a "Completed" section, an optional "Finished Temporary Habits" section, and the optional
+ * [HabitEditorDialog].
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -456,6 +487,9 @@ fun HabitTrackerScreen(
     onToggleCompleted: (String) -> Unit,
     onOpenHabitDetail: (String) -> Unit,
     onOpenBounceBack: (String) -> Unit,
+    onChooseTemporaryMakeUp: (String) -> Unit,
+    onExtendTemporaryDeadline: (String) -> Unit,
+    onCompleteMakeUpSession: (String) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenCreateDialog: () -> Unit,
     onOpenEditDialog: (String) -> Unit,
@@ -467,6 +501,9 @@ fun HabitTrackerScreen(
     onDialogScheduledDaysChange: (Set<DayOfWeek>) -> Unit,
     onDialogAddScheduledTime: (LocalTime) -> Unit,
     onDialogRemoveScheduledTime: (LocalTime) -> Unit,
+    onDialogEndTypeChange: (HabitEndType) -> Unit,
+    onDialogTargetSessionsChange: (String) -> Unit,
+    onDialogEndDateChange: (LocalDate) -> Unit,
     onDialogReminderEnabledChange: (Boolean) -> Unit,
     onDialogReminderMessageChange: (String) -> Unit,
     onSaveDialog: () -> Unit,
@@ -531,7 +568,8 @@ fun HabitTrackerScreen(
                     TotalCompletionsCard(
                         totalCompletions = uiState.totalCompletions,
                         completedCount = uiState.completedToday.size,
-                        totalHabitsCount = uiState.habits.size,
+                        totalHabitsCount = uiState.activeHabitsCount,
+                        finishedTemporaryCount = uiState.finishedTemporaryHabits.size,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -561,6 +599,9 @@ fun HabitTrackerScreen(
                             onToggleCompleted = { onToggleCompleted(habit.id) },
                             onOpenDetail = { onOpenHabitDetail(habit.id) },
                             onGetBackOnTrack = { onOpenBounceBack(habit.id) },
+                            onChooseMakeUp = { onChooseTemporaryMakeUp(habit.id) },
+                            onExtendDeadline = { onExtendTemporaryDeadline(habit.id) },
+                            onLogMakeUpSession = { onCompleteMakeUpSession(habit.id) },
                             onEditClick = { onOpenEditDialog(habit.id) },
                             onDeleteClick = { onDeleteHabit(habit.id) },
                             modifier = Modifier.animateItem(),
@@ -583,6 +624,34 @@ fun HabitTrackerScreen(
                             onToggleCompleted = { onToggleCompleted(habit.id) },
                             onOpenDetail = { onOpenHabitDetail(habit.id) },
                             onGetBackOnTrack = { onOpenBounceBack(habit.id) },
+                            onChooseMakeUp = { onChooseTemporaryMakeUp(habit.id) },
+                            onExtendDeadline = { onExtendTemporaryDeadline(habit.id) },
+                            onLogMakeUpSession = { onCompleteMakeUpSession(habit.id) },
+                            onEditClick = { onOpenEditDialog(habit.id) },
+                            onDeleteClick = { onDeleteHabit(habit.id) },
+                            modifier = Modifier.animateItem(),
+                        )
+                    }
+                }
+
+                if (uiState.finishedTemporaryHabits.isNotEmpty()) {
+                    item(key = "finished_temporary_header") {
+                        SectionHeader(
+                            title = "Finished Temporary Habits (${uiState.finishedTemporaryHabits.size})",
+                        )
+                    }
+                    items(
+                        items = uiState.finishedTemporaryHabits,
+                        key = { it.id },
+                    ) { habit ->
+                        HabitRowCard(
+                            habit = habit,
+                            onToggleCompleted = { onToggleCompleted(habit.id) },
+                            onOpenDetail = { onOpenHabitDetail(habit.id) },
+                            onGetBackOnTrack = { onOpenBounceBack(habit.id) },
+                            onChooseMakeUp = { onChooseTemporaryMakeUp(habit.id) },
+                            onExtendDeadline = { onExtendTemporaryDeadline(habit.id) },
+                            onLogMakeUpSession = { onCompleteMakeUpSession(habit.id) },
                             onEditClick = { onOpenEditDialog(habit.id) },
                             onDeleteClick = { onDeleteHabit(habit.id) },
                             modifier = Modifier.animateItem(),
@@ -602,6 +671,9 @@ fun HabitTrackerScreen(
                 onScheduledDaysChange = onDialogScheduledDaysChange,
                 onAddScheduledTime = onDialogAddScheduledTime,
                 onRemoveScheduledTime = onDialogRemoveScheduledTime,
+                onEndTypeChange = onDialogEndTypeChange,
+                onTargetSessionsChange = onDialogTargetSessionsChange,
+                onEndDateChange = onDialogEndDateChange,
                 onReminderEnabledChange = onDialogReminderEnabledChange,
                 onReminderMessageChange = onDialogReminderMessageChange,
                 onConfirm = onSaveDialog,
@@ -621,7 +693,13 @@ fun TotalCompletionsCard(
     completedCount: Int,
     totalHabitsCount: Int,
     modifier: Modifier = Modifier,
+    finishedTemporaryCount: Int = 0,
 ) {
+    val subtitle = if (finishedTemporaryCount > 0) {
+        "$completedCount of $totalHabitsCount active on track • $finishedTemporaryCount finished"
+    } else {
+        "$completedCount of $totalHabitsCount on track"
+    }
     Card(
         modifier = modifier,
         colors = CardDefaults.cardColors(
@@ -642,7 +720,7 @@ fun TotalCompletionsCard(
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                 )
                 Text(
-                    text = "$completedCount of $totalHabitsCount on track",
+                    text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                 )
@@ -750,11 +828,10 @@ fun OverdueRecoveryBannerCard(
 
 /**
  * Interactive card for a single habit displaying its completion checkbox, cadence/schedule label,
- * lifetime completion count, due-status badge, supportive completion or overdue bounce-back banner,
- * prominent "Get Back on Track" action when overdue, and History/Edit/Delete actions.
- *
- * Tapping the checkbox toggles completion; tapping the habit details body or "History" navigates
- * into [HabitDetailScreen].
+ * lifetime completion count, optional temporary habit progress (e.g., `"3 of 7 sessions"` or
+ * `"Ends Dec 31, 2026"`), due-status badge, supportive completion or missed-session prompts
+ * ("Make It Up" / "Extend Deadline" for temporary habits, "Get Back on Track" for ongoing habits),
+ * and History/Edit/Delete actions.
  */
 @Composable
 fun HabitRowCard(
@@ -762,12 +839,15 @@ fun HabitRowCard(
     onToggleCompleted: () -> Unit,
     onOpenDetail: () -> Unit,
     onGetBackOnTrack: () -> Unit,
+    onChooseMakeUp: () -> Unit,
+    onExtendDeadline: () -> Unit,
+    onLogMakeUpSession: () -> Unit,
     onEditClick: () -> Unit,
     onDeleteClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val targetContainerColor = when {
-        habit.isCompletedToday -> MaterialTheme.colorScheme.surfaceContainerHighest
+        habit.isTemporaryFinished || habit.isCompletedToday -> MaterialTheme.colorScheme.surfaceContainerHighest
         habit.isOverdue -> MaterialTheme.colorScheme.surfaceContainerHigh
         else -> MaterialTheme.colorScheme.surfaceContainerLow
     }
@@ -775,6 +855,8 @@ fun HabitRowCard(
         targetValue = targetContainerColor,
         label = "habitCardContainerColor",
     )
+    // Date-expired temporary habits are read-only until extended/edited; session-finished habits can be unchecked to reopen.
+    val checkboxEnabled = !(habit.isTemporaryFinished && habit.endType == HabitEndType.DATE)
 
     Card(
         modifier = modifier.fillMaxWidth(),
@@ -790,13 +872,19 @@ fun HabitRowCard(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Checkbox(
-                    checked = habit.isCompletedToday,
+                    checked = habit.isCompletedToday || habit.isTemporaryFinished,
+                    enabled = checkboxEnabled,
                     onCheckedChange = { onToggleCompleted() },
                     modifier = Modifier.semantics {
-                        contentDescription = if (habit.isCompletedToday) {
-                            "Mark ${habit.title} as not completed"
-                        } else {
-                            "Mark ${habit.title} as completed"
+                        contentDescription = when {
+                            habit.isTemporaryFinished && habit.endType == HabitEndType.SESSIONS ->
+                                "Uncheck final session to reopen ${habit.title}"
+                            habit.isTemporaryFinished ->
+                                "${habit.title} has finished"
+                            habit.isCompletedToday ->
+                                "Mark ${habit.title} as not completed"
+                            else ->
+                                "Mark ${habit.title} as completed"
                         }
                     },
                 )
@@ -812,7 +900,7 @@ fun HabitRowCard(
                     Text(
                         text = habit.title,
                         style = MaterialTheme.typography.titleMedium,
-                        color = if (habit.isCompletedToday) {
+                        color = if (habit.isCompletedToday || habit.isTemporaryFinished) {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         } else {
                             MaterialTheme.colorScheme.onSurface
@@ -823,10 +911,26 @@ fun HabitRowCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (!habit.temporaryProgressLabel.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = habit.temporaryProgressLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        habit.sessionProgressFraction?.let { fraction ->
+                            Spacer(modifier = Modifier.height(4.dp))
+                            LinearProgressIndicator(
+                                progress = { fraction },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
                     Spacer(modifier = Modifier.height(6.dp))
-                    Row(
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         StatusBadge(
                             text = if (habit.isOverdue && habit.overdueSummary.isNotBlank()) {
@@ -836,7 +940,17 @@ fun HabitRowCard(
                             },
                             isDueNow = habit.isOverdue || habit.dueStatusBadge == "Due now",
                         )
-                        if (habit.isReminderEnabled) {
+                        if (habit.canLogMakeUp) {
+                            StatusBadge(
+                                text = if (habit.makeUpPendingCount == 1) {
+                                    "Make-up ready"
+                                } else {
+                                    "${habit.makeUpPendingCount} make-ups ready"
+                                },
+                                isDueNow = true,
+                            )
+                        }
+                        if (habit.isReminderEnabled && !habit.isTemporaryFinished) {
                             StatusBadge(
                                 text = "Reminder on",
                                 isDueNow = false,
@@ -862,25 +976,91 @@ fun HabitRowCard(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = habit.recoveryMessage,
+                            text = if (habit.isTemporary) {
+                                "Missed a session? No guilt — make it up on another day or push your deadline out by 1 interval."
+                            } else {
+                                habit.recoveryMessage
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onTertiaryContainer,
                         )
-                        Button(
-                            onClick = onGetBackOnTrack,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .semantics {
-                                    contentDescription = "Get back on track for ${habit.title}"
-                                },
-                        ) {
-                            Text("Get Back on Track")
+                        if (habit.isTemporary) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Button(
+                                    onClick = onChooseMakeUp,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .semantics {
+                                            contentDescription = "Make up missed session for ${habit.title}"
+                                        },
+                                ) {
+                                    Text("Make It Up")
+                                }
+                                OutlinedButton(
+                                    onClick = onExtendDeadline,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .semantics {
+                                            contentDescription = "Extend deadline for ${habit.title}"
+                                        },
+                                ) {
+                                    Text("Extend Deadline")
+                                }
+                            }
+                        } else {
+                            Button(
+                                onClick = onGetBackOnTrack,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .semantics {
+                                        contentDescription = "Get back on track for ${habit.title}"
+                                    },
+                            ) {
+                                Text("Get Back on Track")
+                            }
                         }
                     }
                 }
             }
             AnimatedVisibility(
-                visible = habit.isCompletedToday && habit.completionMessage.isNotBlank(),
+                visible = habit.canLogMakeUp,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, top = 8.dp, end = 12.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Make-up session unlocked — log an extra check-off anytime before this habit ends.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                        Button(
+                            onClick = onLogMakeUpSession,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics {
+                                    contentDescription = "Log make-up session for ${habit.title}"
+                                },
+                        ) {
+                            Text("Log Make-Up Session")
+                        }
+                    }
+                }
+            }
+            AnimatedVisibility(
+                visible = !habit.isTemporaryFinished && habit.isCompletedToday && habit.completionMessage.isNotBlank(),
                 enter = fadeIn() + expandVertically(),
                 exit = fadeOut() + shrinkVertically(),
             ) {
@@ -903,6 +1083,16 @@ fun HabitRowCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
             ) {
+                if (habit.isTemporaryFinished && habit.endType == HabitEndType.DATE) {
+                    TextButton(
+                        onClick = onExtendDeadline,
+                        modifier = Modifier.semantics {
+                            contentDescription = "Extend deadline for ${habit.title}"
+                        },
+                    ) {
+                        Text("Extend")
+                    }
+                }
                 TextButton(
                     onClick = onOpenDetail,
                     modifier = Modifier.semantics {
@@ -954,7 +1144,7 @@ fun EmptyHabitsState(
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
-            text = "Start small and build momentum. Tap + below to create a daily, interval, or prescheduled habit.",
+            text = "Start small and build momentum. Tap + below to create a daily, interval, prescheduled, or temporary habit.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
@@ -969,9 +1159,10 @@ fun EmptyHabitsState(
 /**
  * Modal dialog for creating or editing a habit across `Days`, `Hours`, and `Scheduled`
  * (prescheduled weekdays + multiple time-of-day chips via Material 3 `TimePicker`) modes,
- * with live schedule preview and inline validation feedback.
+ * optional Temporary Habit duration (`Ongoing`, `End after sessions`, or `End on date`),
+ * and optional motivational reminders.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalTime::class)
 @Composable
 fun HabitEditorDialog(
     dialogState: HabitEditorDialogState,
@@ -982,12 +1173,16 @@ fun HabitEditorDialog(
     onScheduledDaysChange: (Set<DayOfWeek>) -> Unit,
     onAddScheduledTime: (LocalTime) -> Unit,
     onRemoveScheduledTime: (LocalTime) -> Unit,
+    onEndTypeChange: (HabitEndType) -> Unit,
+    onTargetSessionsChange: (String) -> Unit,
+    onEndDateChange: (LocalDate) -> Unit,
     onReminderEnabledChange: (Boolean) -> Unit,
     onReminderMessageChange: (String) -> Unit,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     var showTimePicker by remember { mutableStateOf(false) }
+    var showEndDatePicker by remember { mutableStateOf(false) }
 
     val parsedValue = dialogState.intervalValueInput.toIntOrNull()
     val schedulePreview = when (dialogState.intervalUnit) {
@@ -1188,6 +1383,105 @@ fun HabitEditorDialog(
 
                 HorizontalDivider()
 
+                Text(
+                    text = "Duration (optional)",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    HabitEndType.entries.forEach { mode ->
+                        FilterChip(
+                            selected = dialogState.endType == mode,
+                            onClick = { onEndTypeChange(mode) },
+                            label = { Text(mode.displayLabel) },
+                        )
+                    }
+                }
+
+                when (dialogState.endType) {
+                    HabitEndType.ONGOING -> {
+                        Text(
+                            text = "Repeats indefinitely until you edit or delete it.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    HabitEndType.SESSIONS -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            OutlinedTextField(
+                                value = dialogState.targetSessionsInput,
+                                onValueChange = onTargetSessionsChange,
+                                singleLine = true,
+                                isError = dialogState.showTargetSessionsError,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.width(96.dp),
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(
+                                text = "session(s)",
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                        }
+                        val parsedTarget = dialogState.targetSessionsInput.toIntOrNull()
+                        Text(
+                            text = if (dialogState.showTargetSessionsError) {
+                                "Enter at least 1 session"
+                            } else if (parsedTarget != null && parsedTarget >= 1) {
+                                "Temporary habit — finishes cleanly after $parsedTarget ${if (parsedTarget == 1) "session" else "sessions"}."
+                            } else {
+                                "Enter how many total sessions to complete"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (dialogState.showTargetSessionsError) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
+
+                    HabitEndType.DATE -> {
+                        val selectedDate = dialogState.endDate
+                        OutlinedButton(
+                            onClick = { showEndDatePicker = true },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = if (selectedDate != null) {
+                                    "End date: ${HabitScheduler.formatLocalDate(selectedDate)}"
+                                } else {
+                                    "Pick end date"
+                                },
+                            )
+                        }
+                        Text(
+                            text = if (dialogState.showEndDateError) {
+                                "Please pick an end date"
+                            } else if (selectedDate != null) {
+                                "Active through ${HabitScheduler.formatLocalDate(selectedDate)} (inclusive)."
+                            } else {
+                                "Choose the final active calendar date"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (dialogState.showEndDateError) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
+                }
+
+                HorizontalDivider()
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1263,23 +1557,63 @@ fun HabitEditorDialog(
             },
         )
     }
+
+    if (showEndDatePicker) {
+        // Material 3 DatePicker interprets timestamps at UTC midnight for the selected calendar date.
+        val initialUtcMillis = dialogState.endDate?.let { date ->
+            LocalDateTime(date, LocalTime(0, 0))
+                .toInstant(TimeZone.UTC)
+                .toEpochMilliseconds()
+        }
+        val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialUtcMillis)
+        DatePickerDialog(
+            onDismissRequest = { showEndDatePicker = false },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        datePickerState.selectedDateMillis?.let { utcMillis ->
+                            val pickedDate = Instant.fromEpochMilliseconds(utcMillis)
+                                .toLocalDateTime(TimeZone.UTC)
+                                .date
+                            onEndDateChange(pickedDate)
+                        }
+                        showEndDatePicker = false
+                    },
+                ) {
+                    Text("Select")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEndDatePicker = false }) {
+                    Text("Cancel")
+                }
+            },
+        ) {
+            DatePicker(state = datePickerState)
+        }
+    }
 }
 
 /**
  * Supportive modal dialog offering two guilt-free recovery options for an overdue habit:
- * completing it right now (`COMPLETED_LATE`) or resetting forward cleanly (`MISSED` + next window)
- * while keeping cumulative completions completely intact.
+ * - Ongoing habits: "Complete Now" (`COMPLETED_LATE`) or "Reset Forward (Fresh Start)".
+ * - Temporary habits: "Make It Up" (keeps original deadline & unlocks an extra check-off) or
+ *   "Extend Deadline" (pushes the deadline forward by 1 schedule interval without cramming).
  */
 @Composable
 fun BounceBackRecoveryDialog(
     dialogState: BounceBackDialogState,
     onCompleteNow: () -> Unit,
     onResetForward: () -> Unit,
+    onChooseMakeUp: () -> Unit = {},
+    onExtendDeadline: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Get Back on Track") },
+        title = {
+            Text(if (dialogState.isTemporary) "Missed Session — Zero Guilt" else "Get Back on Track")
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
@@ -1296,17 +1630,37 @@ fun BounceBackRecoveryDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Button(
-                    onClick = onCompleteNow,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Complete Now")
-                }
-                OutlinedButton(
-                    onClick = onResetForward,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Reset Forward (Fresh Start)")
+                if (dialogState.isTemporary) {
+                    Button(
+                        onClick = onChooseMakeUp,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Make It Up (Keep Deadline)")
+                    }
+                    OutlinedButton(
+                        onClick = onExtendDeadline,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        val extendLabel = if (dialogState.extendedEndDateLabel != null) {
+                            "Extend to ${dialogState.extendedEndDateLabel}"
+                        } else {
+                            "Extend Deadline (+1 Interval)"
+                        }
+                        Text(extendLabel)
+                    }
+                } else {
+                    Button(
+                        onClick = onCompleteNow,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Complete Now")
+                    }
+                    OutlinedButton(
+                        onClick = onResetForward,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Reset Forward (Fresh Start)")
+                    }
                 }
             }
         },
@@ -1371,29 +1725,35 @@ private fun HabitTrackerScreenPopulatedPreview() {
     val dueNow = listOf(
         HabitItemUiState(
             id = "1",
-            title = "Daily Walk",
+            title = "Thursday Physical Therapy",
             isCompletedToday = false,
-            completedCount = 12,
-            intervalValue = 1,
+            completedCount = 3,
+            intervalUnit = IntervalUnit.PRESCHEDULED,
+            scheduledDays = setOf(DayOfWeek.THURSDAY),
+            scheduledTimes = listOf(LocalTime(18, 0)),
+            intervalLabel = "Thu • 6:00 PM",
+            dueStatusBadge = "Missed Thu 6:00 PM",
+            isReminderEnabled = true,
+            isOverdue = true,
+            overdueSummary = "Missed Thu 6:00 PM",
+            recoveryMessage = HabitRecoveryEngine.OVERDUE_BANNER_MESSAGE,
+            endType = HabitEndType.SESSIONS,
+            targetSessions = 7,
+            temporaryProgressLabel = "3 of 7 sessions",
+        ),
+        HabitItemUiState(
+            id = "2",
+            title = "December Mobility Sprint",
+            isCompletedToday = false,
+            completedCount = 9,
             intervalUnit = IntervalUnit.DAYS,
             intervalLabel = "Daily",
             dueStatusBadge = "Due now",
             isReminderEnabled = true,
-            isOverdue = true,
-            overdueSummary = "2 days past due",
-            recoveryMessage = HabitRecoveryEngine.OVERDUE_BANNER_MESSAGE,
-        ),
-        HabitItemUiState(
-            id = "2",
-            title = "Evening Vitamins",
-            isCompletedToday = false,
-            completedCount = 9,
-            intervalUnit = IntervalUnit.PRESCHEDULED,
-            scheduledDays = setOf(DayOfWeek.MONDAY, DayOfWeek.WEDNESDAY, DayOfWeek.FRIDAY),
-            scheduledTimes = listOf(LocalTime(8, 0), LocalTime(18, 0)),
-            intervalLabel = "Mon, Wed, Fri • 8:00 AM, 6:00 PM",
-            dueStatusBadge = "Due at 6:00 PM",
-            isReminderEnabled = true,
+            endType = HabitEndType.DATE,
+            endDateEpochDay = LocalDate(2026, 12, 31).toEpochDays(),
+            makeUpPendingCount = 1,
+            temporaryProgressLabel = "Ends Dec 31, 2026",
         ),
     )
     val completed = listOf(
@@ -1410,18 +1770,37 @@ private fun HabitTrackerScreenPopulatedPreview() {
             completionMessage = HabitViewModel.COMPLETION_MESSAGE,
         ),
     )
+    val finishedTemporary = listOf(
+        HabitItemUiState(
+            id = "4",
+            title = "7-Day Hydration Reset",
+            isCompletedToday = true,
+            completedCount = 7,
+            intervalUnit = IntervalUnit.DAYS,
+            intervalLabel = "Daily",
+            dueStatusBadge = "Finished",
+            endType = HabitEndType.SESSIONS,
+            targetSessions = 7,
+            temporaryProgressLabel = "7 of 7 sessions",
+            isTemporaryFinished = true,
+        ),
+    )
     TeckFirstHebitHelperTheme {
         HabitTrackerScreen(
             uiState = HabitUiState(
-                habits = dueNow + completed,
+                habits = dueNow + completed + finishedTemporary,
                 remainingToday = dueNow,
                 completedToday = completed,
+                finishedTemporaryHabits = finishedTemporary,
                 overdueBannerMessage = HabitRecoveryEngine.OVERDUE_BANNER_MESSAGE,
             ),
             snackbarHostState = remember { SnackbarHostState() },
             onToggleCompleted = {},
             onOpenHabitDetail = {},
             onOpenBounceBack = {},
+            onChooseTemporaryMakeUp = {},
+            onExtendTemporaryDeadline = {},
+            onCompleteMakeUpSession = {},
             onOpenSettings = {},
             onOpenCreateDialog = {},
             onOpenEditDialog = {},
@@ -1433,6 +1812,9 @@ private fun HabitTrackerScreenPopulatedPreview() {
             onDialogScheduledDaysChange = {},
             onDialogAddScheduledTime = {},
             onDialogRemoveScheduledTime = {},
+            onDialogEndTypeChange = {},
+            onDialogTargetSessionsChange = {},
+            onDialogEndDateChange = {},
             onDialogReminderEnabledChange = {},
             onDialogReminderMessageChange = {},
             onSaveDialog = {},
@@ -1460,18 +1842,26 @@ private fun BounceBackRecoveryDialogPreview() {
     }
 }
 
-@Preview(showBackground = true, name = "Habit Editor Dialog - Prescheduled with Reminder")
+@Preview(showBackground = true, name = "Habit Editor Dialog - Temporary Sessions")
+@Preview(
+    showBackground = true,
+    uiMode = android.content.res.Configuration.UI_MODE_NIGHT_YES,
+    name = "Habit Editor Dialog - Temporary Sessions (Dark)",
+)
 @Composable
 private fun HabitEditorDialogPrescheduledPreview() {
     TeckFirstHebitHelperTheme {
         HabitEditorDialog(
             dialogState = HabitEditorDialogState(
-                draftTitle = "Take Vitamins",
+                draftTitle = "Thursday Physical Therapy",
                 intervalUnit = IntervalUnit.PRESCHEDULED,
-                scheduledDays = setOf(DayOfWeek.MONDAY, DayOfWeek.WEDNESDAY, DayOfWeek.FRIDAY),
-                scheduledTimes = listOf(LocalTime(8, 0), LocalTime(18, 0)),
+                scheduledDays = setOf(DayOfWeek.THURSDAY),
+                scheduledTimes = listOf(LocalTime(18, 0)),
+                endType = HabitEndType.SESSIONS,
+                targetSessionsInput = "7",
+                endDate = LocalDate(2026, 12, 31),
                 isReminderEnabled = true,
-                draftReminderMessage = "Quick vitamin boost for energy!",
+                draftReminderMessage = "Gentle stretch before therapy!",
             ),
             onTitleChange = {},
             onIntervalValueChange = {},
@@ -1480,6 +1870,9 @@ private fun HabitEditorDialogPrescheduledPreview() {
             onScheduledDaysChange = {},
             onAddScheduledTime = {},
             onRemoveScheduledTime = {},
+            onEndTypeChange = {},
+            onTargetSessionsChange = {},
+            onEndDateChange = {},
             onReminderEnabledChange = {},
             onReminderMessageChange = {},
             onConfirm = {},

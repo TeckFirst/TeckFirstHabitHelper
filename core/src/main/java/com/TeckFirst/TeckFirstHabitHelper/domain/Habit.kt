@@ -25,6 +25,10 @@ import kotlinx.datetime.LocalTime
  * @property isDeleted Soft-delete tombstone flag; deleted habits are hidden from active queries but kept for Undo/sync.
  * @property isReminderEnabled When `true`, local motivational reminders are scheduled for this habit's due cycles.
  * @property customReminderMessage Optional user-authored reminder text; falls back to encouraging default copy when null/blank.
+ * @property endType Duration mode ([HabitEndType.ONGOING] by default, or temporary via [HabitEndType.SESSIONS] / [HabitEndType.DATE]).
+ * @property targetSessions Target number of completions (`>= 1`) when [endType] is [HabitEndType.SESSIONS]; `null` otherwise.
+ * @property endDateEpochDay Inclusive local calendar epoch day (`LocalDate.toEpochDays()`) when [endType] is [HabitEndType.DATE]; `null` otherwise.
+ * @property makeUpPendingCount Number of missed temporary-habit occurrences the user opted to make up on another day before the habit ends.
  */
 data class Habit(
     val id: String,
@@ -41,7 +45,14 @@ data class Habit(
     val isDeleted: Boolean = false,
     val isReminderEnabled: Boolean = false,
     val customReminderMessage: String? = null,
+    val endType: HabitEndType = HabitEndType.ONGOING,
+    val targetSessions: Int? = null,
+    val endDateEpochDay: Long? = null,
+    val makeUpPendingCount: Int = 0,
 ) {
+    /** `true` when this habit has a limited-time ending condition ([HabitEndType.SESSIONS] or [HabitEndType.DATE]). */
+    val isTemporary: Boolean get() = endType != HabitEndType.ONGOING
+
     /**
      * Returns `true` if this habit's [lastCompletedEpochDay] matches [epochDay].
      * Primarily used for legacy daily-day checks; schedule-aware code should prefer [HabitScheduler.isCompletedForCurrentCycle].
@@ -51,6 +62,7 @@ data class Habit(
     companion object {
         const val DEFAULT_TITLE = "Daily Walk"
         const val DEFAULT_INTERVAL_VALUE = 1
+        const val DEFAULT_TARGET_SESSIONS = 7
         val DEFAULT_INTERVAL_UNIT = IntervalUnit.DAYS
         val DEFAULT_SCHEDULED_DAYS: Set<DayOfWeek> = DayOfWeek.entries.toSet()
         val DEFAULT_SCHEDULED_TIMES: List<LocalTime> = listOf(LocalTime(8, 0))

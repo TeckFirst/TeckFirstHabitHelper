@@ -2,6 +2,7 @@ package com.TeckFirst.TeckFirstHabitHelper
 
 import com.TeckFirst.TeckFirstHabitHelper.domain.CompletionStatus
 import com.TeckFirst.TeckFirstHabitHelper.domain.Habit
+import com.TeckFirst.TeckFirstHabitHelper.domain.HabitEndType
 import com.TeckFirst.TeckFirstHabitHelper.domain.IntervalUnit
 import com.TeckFirst.TeckFirstHabitHelper.domain.ThemeMode
 import kotlinx.datetime.DayOfWeek
@@ -11,8 +12,9 @@ import kotlinx.datetime.LocalTime
 /**
  * Immutable UI snapshot of a single habit row rendered in the tracker list.
  *
- * Precomputes display strings ([intervalLabel], [dueStatusBadge], [completionMessage]) inside
- * [HabitViewModel] so Composables stay stateless and avoid performing time calculations during composition.
+ * Precomputes display strings ([intervalLabel], [dueStatusBadge], [completionMessage],
+ * [temporaryProgressLabel]) inside [HabitViewModel] so Composables stay stateless and
+ * avoid performing time calculations during composition.
  */
 data class HabitItemUiState(
     val id: String,
@@ -32,7 +34,29 @@ data class HabitItemUiState(
     val isOverdue: Boolean = false,
     val overdueSummary: String = "",
     val recoveryMessage: String = "",
-)
+    val endType: HabitEndType = HabitEndType.ONGOING,
+    val targetSessions: Int? = null,
+    val endDateEpochDay: Long? = null,
+    val makeUpPendingCount: Int = 0,
+    val temporaryProgressLabel: String? = null,
+    val isTemporaryFinished: Boolean = false,
+) {
+    /** `true` when this habit is configured as a limited-time temporary habit. */
+    val isTemporary: Boolean get() = endType != HabitEndType.ONGOING
+
+    /** `true` when an active temporary habit has at least one pending make-up session ready to log. */
+    val canLogMakeUp: Boolean get() = isTemporary && !isTemporaryFinished && makeUpPendingCount > 0
+
+    /** Fractional progress in `0f..1f` for session-capped temporary habits, or `null` otherwise. */
+    val sessionProgressFraction: Float?
+        get() = if (endType == HabitEndType.SESSIONS) {
+            targetSessions?.takeIf { it > 0 }?.let { target ->
+                (completedCount.toFloat() / target.toFloat()).coerceIn(0f, 1f)
+            }
+        } else {
+            null
+        }
+}
 
 /**
  * Immutable UI representation of a single historical completion event displayed on the Habit Detail screen.
@@ -83,8 +107,9 @@ data class HabitDetailUiState(
  * Immutable form state for the Create/Edit habit dialog.
  *
  * When [habitId] is `null`, the dialog operates in Create mode; otherwise it edits the matching habit.
- * [intervalValueInput] is kept as a raw string so partial/empty edits don't force premature numeric coercion,
- * while [scheduledDays] and [scheduledTimes] back the V0.5 [IntervalUnit.PRESCHEDULED] mode.
+ * [intervalValueInput] and [targetSessionsInput] are kept as raw strings so partial/empty edits
+ * don't force premature numeric coercion, while [scheduledDays] and [scheduledTimes] back
+ * [IntervalUnit.PRESCHEDULED] mode and [endType] / [endDate] back V98 temporary habits.
  */
 data class HabitEditorDialogState(
     val habitId: String? = null,
@@ -95,9 +120,14 @@ data class HabitEditorDialogState(
     val scheduledTimes: List<LocalTime> = Habit.DEFAULT_SCHEDULED_TIMES,
     val isReminderEnabled: Boolean = false,
     val draftReminderMessage: String = "",
+    val endType: HabitEndType = HabitEndType.ONGOING,
+    val targetSessionsInput: String = Habit.DEFAULT_TARGET_SESSIONS.toString(),
+    val endDate: LocalDate? = null,
     val showTitleError: Boolean = false,
     val showIntervalError: Boolean = false,
     val showScheduleError: Boolean = false,
+    val showTargetSessionsError: Boolean = false,
+    val showEndDateError: Boolean = false,
 ) {
     /** `true` when editing an existing habit; `false` when creating a new one. */
     val isEditing: Boolean get() = habitId != null
@@ -120,7 +150,13 @@ data class BounceBackDialogState(
     val completedCount: Int,
     val overdueSummary: String,
     val encouragementMessage: String,
-)
+    val endType: HabitEndType = HabitEndType.ONGOING,
+    val currentEndDateLabel: String? = null,
+    val extendedEndDateLabel: String? = null,
+) {
+    /** `true` when the overdue habit is temporary and offers Make It Up / Extend Deadline choices. */
+    val isTemporary: Boolean get() = endType != HabitEndType.ONGOING
+}
 
 /**
  * Immutable status feedback shown on the Settings screen after exporting or importing a JSON backup.
@@ -133,9 +169,10 @@ data class BackupStatusNotice(
 /**
  * Single source of truth for the Habit Tracker, Habit Detail, and Settings screens under UDF.
  *
- * @property habits All active habits sorted with due/upcoming items first, then completed items.
- * @property remainingToday Subset of [habits] not yet completed for the active cycle.
- * @property completedToday Subset of [habits] already completed for the active cycle.
+ * @property habits All non-deleted habits sorted deterministically.
+ * @property remainingToday Subset of active (non-finished) habits not yet completed for the active cycle.
+ * @property completedToday Subset of active (non-finished) habits already completed for the active cycle.
+ * @property finishedTemporaryHabits Subset of temporary habits that reached their session goal or passed their end date.
  * @property editorDialog Non-null while the Create/Edit dialog is open.
  * @property bounceBackDialog Non-null while the "Get Back on Track" recovery dialog is open.
  * @property pendingUndoDelete Non-null while an Undo snackbar should be displayed after soft-deletion.
@@ -151,6 +188,7 @@ data class HabitUiState(
     val habits: List<HabitItemUiState> = emptyList(),
     val remainingToday: List<HabitItemUiState> = emptyList(),
     val completedToday: List<HabitItemUiState> = emptyList(),
+    val finishedTemporaryHabits: List<HabitItemUiState> = emptyList(),
     val editorDialog: HabitEditorDialogState? = null,
     val bounceBackDialog: BounceBackDialogState? = null,
     val pendingUndoDelete: DeletedHabitNotice? = null,
@@ -162,10 +200,13 @@ data class HabitUiState(
     val backupStatusNotice: BackupStatusNotice? = null,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
 ) {
-    /** `true` when there are no active habits to display, triggering the empty onboarding state. */
+    /** `true` when there are no non-deleted habits to display, triggering the empty onboarding state. */
     val isEmpty: Boolean get() = habits.isEmpty()
 
-    /** Aggregate lifetime completions across all currently active habits. */
+    /** Number of currently active (non-finished) habits tracked on the Home screen. */
+    val activeHabitsCount: Int get() = remainingToday.size + completedToday.size
+
+    /** Aggregate lifetime completions across all currently non-deleted habits (including finished temporary habits). */
     val totalCompletions: Int get() = habits.sumOf { it.completedCount }
 
     /** `true` when at least one active habit is currently overdue and eligible for bounce-back recovery. */

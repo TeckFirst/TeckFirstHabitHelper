@@ -36,12 +36,17 @@ class HabitReminderAlarmReceiver : BroadcastReceiver() {
 
                 val nowMillis = System.currentTimeMillis()
                 val timeZone = TimeZone.currentSystemDefault()
+                val scheduler = AndroidHabitReminderScheduler(appContext)
+                if (HabitScheduler.isTemporaryHabitFinished(habit, nowMillis, timeZone)) {
+                    scheduler.cancelReminder(habit.id)
+                    return@launch
+                }
                 if (!HabitScheduler.isCompletedForCurrentCycle(habit, nowMillis, timeZone)) {
                     HabitNotificationPublisher.showHabitReminder(appContext, habit)
                 }
 
                 // Buffer anchor by 60 seconds to prevent re-triggering the exact same slot on early wake-ups.
-                AndroidHabitReminderScheduler(appContext).scheduleReminderFrom(
+                scheduler.scheduleReminderFrom(
                     habit = habit,
                     referenceNowMillis = nowMillis + RESCHEDULE_BUFFER_MILLIS,
                 )

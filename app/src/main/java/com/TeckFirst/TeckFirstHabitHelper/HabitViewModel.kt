@@ -9,6 +9,7 @@ import com.TeckFirst.TeckFirstHabitHelper.domain.CompletionStatus
 import com.TeckFirst.TeckFirstHabitHelper.domain.Habit
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitBackupService
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitCompletionLog
+import com.TeckFirst.TeckFirstHabitHelper.domain.HabitEndType
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitRecoveryEngine
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitReminderScheduler
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitRepository
@@ -37,6 +38,7 @@ import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.LocalTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.minus
+import kotlinx.datetime.plus
 import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
 import kotlin.time.ExperimentalTime
@@ -124,8 +126,9 @@ class HabitViewModel(
         syncUiStateFromHabits(activeHabitsById.values.toList())
     }
 
-    /** Opens the Create/Edit dialog pre-populated with default daily and prescheduled form values. */
+    /** Opens the Create/Edit dialog pre-populated with default daily, ongoing, and prescheduled form values. */
     fun openCreateHabitDialog() {
+        val defaultEndDate = defaultEndDateForNow()
         _uiState.update { current ->
             current.copy(
                 editorDialog = HabitEditorDialogState(
@@ -137,9 +140,14 @@ class HabitViewModel(
                     scheduledTimes = Habit.DEFAULT_SCHEDULED_TIMES,
                     isReminderEnabled = false,
                     draftReminderMessage = "",
+                    endType = HabitEndType.ONGOING,
+                    targetSessionsInput = Habit.DEFAULT_TARGET_SESSIONS.toString(),
+                    endDate = defaultEndDate,
                     showTitleError = false,
                     showIntervalError = false,
                     showScheduleError = false,
+                    showTargetSessionsError = false,
+                    showEndDateError = false,
                 ),
             )
         }
@@ -151,6 +159,8 @@ class HabitViewModel(
      */
     fun openEditHabitDialog(habitId: String) {
         val habit = activeHabitsById[habitId] ?: return
+        val initialEndDate = habit.endDateEpochDay?.let { LocalDate.fromEpochDays(it) }
+            ?: defaultEndDateForNow()
         _uiState.update { current ->
             current.copy(
                 editorDialog = HabitEditorDialogState(
@@ -168,9 +178,14 @@ class HabitViewModel(
                     scheduledTimes = habit.scheduledTimes.ifEmpty { Habit.DEFAULT_SCHEDULED_TIMES },
                     isReminderEnabled = habit.isReminderEnabled,
                     draftReminderMessage = habit.customReminderMessage.orEmpty(),
+                    endType = habit.endType,
+                    targetSessionsInput = (habit.targetSessions ?: Habit.DEFAULT_TARGET_SESSIONS).toString(),
+                    endDate = initialEndDate,
                     showTitleError = false,
                     showIntervalError = false,
                     showScheduleError = false,
+                    showTargetSessionsError = false,
+                    showEndDateError = false,
                 ),
             )
         }
@@ -307,6 +322,53 @@ class HabitViewModel(
         }
     }
 
+    /** Switches the duration mode (Ongoing, End after sessions, or End on date) inside the editor dialog. */
+    fun onDialogEndTypeChange(endType: HabitEndType) {
+        _uiState.update { current ->
+            val dialog = current.editorDialog ?: return@update current
+            val resolvedEndDate = if (endType == HabitEndType.DATE && dialog.endDate == null) {
+                defaultEndDateForNow()
+            } else {
+                dialog.endDate
+            }
+            current.copy(
+                editorDialog = dialog.copy(
+                    endType = endType,
+                    endDate = resolvedEndDate,
+                    showTargetSessionsError = false,
+                    showEndDateError = false,
+                ),
+            )
+        }
+    }
+
+    /** Sanitizes target session count input to at most 4 ASCII digits and clears any validation error. */
+    fun onDialogTargetSessionsChange(newValue: String) {
+        val sanitized = newValue.filter { it.isDigit() }.take(4)
+        _uiState.update { current ->
+            val dialog = current.editorDialog ?: return@update current
+            current.copy(
+                editorDialog = dialog.copy(
+                    targetSessionsInput = sanitized,
+                    showTargetSessionsError = false,
+                ),
+            )
+        }
+    }
+
+    /** Updates the selected inclusive end date inside the active editor dialog. */
+    fun onDialogEndDateChange(date: LocalDate) {
+        _uiState.update { current ->
+            val dialog = current.editorDialog ?: return@update current
+            current.copy(
+                editorDialog = dialog.copy(
+                    endDate = date,
+                    showEndDateError = false,
+                ),
+            )
+        }
+    }
+
     /** Closes the Create/Edit dialog without saving draft changes. */
     fun dismissHabitDialog() {
         _uiState.update { current ->
@@ -318,25 +380,32 @@ class HabitViewModel(
      * Validates the active editor dialog and commits either a create or update operation.
      *
      * Keeps the dialog open with inline error flags if the title is blank, a `HOURS`/`DAYS`
-     * interval is `< 1`, or a [IntervalUnit.PRESCHEDULED] habit is missing days or times.
+     * interval is `< 1`, a [IntervalUnit.PRESCHEDULED] habit is missing days/times, or a
+     * temporary habit is missing a valid session count (`>= 1`) or end date.
      */
     fun saveHabitFromDialog() {
         val dialog = _uiState.value.editorDialog ?: return
         val trimmedTitle = dialog.draftTitle.trim()
         val parsedInterval = dialog.intervalValueInput.toIntOrNull()
+        val parsedTargetSessions = dialog.targetSessionsInput.toIntOrNull()
         val isTitleInvalid = trimmedTitle.isEmpty()
         val isIntervalInvalid = (dialog.intervalUnit == IntervalUnit.HOURS || dialog.intervalUnit == IntervalUnit.DAYS) &&
             (parsedInterval == null || parsedInterval < 1)
         val isScheduleInvalid = dialog.intervalUnit == IntervalUnit.PRESCHEDULED &&
             (dialog.scheduledDays.isEmpty() || dialog.scheduledTimes.isEmpty())
+        val isTargetSessionsInvalid = dialog.endType == HabitEndType.SESSIONS &&
+            (parsedTargetSessions == null || parsedTargetSessions < 1)
+        val isEndDateInvalid = dialog.endType == HabitEndType.DATE && dialog.endDate == null
 
-        if (isTitleInvalid || isIntervalInvalid || isScheduleInvalid) {
+        if (isTitleInvalid || isIntervalInvalid || isScheduleInvalid || isTargetSessionsInvalid || isEndDateInvalid) {
             _uiState.update { current ->
                 current.copy(
                     editorDialog = dialog.copy(
                         showTitleError = isTitleInvalid,
                         showIntervalError = isIntervalInvalid,
                         showScheduleError = isScheduleInvalid,
+                        showTargetSessionsError = isTargetSessionsInvalid,
+                        showEndDateError = isEndDateInvalid,
                     ),
                 )
             }
@@ -355,6 +424,16 @@ class HabitViewModel(
         } else {
             emptyList()
         }
+        val effectiveTargetSessions = if (dialog.endType == HabitEndType.SESSIONS) {
+            parsedTargetSessions
+        } else {
+            null
+        }
+        val effectiveEndDateEpochDay = if (dialog.endType == HabitEndType.DATE) {
+            dialog.endDate?.toEpochDays()
+        } else {
+            null
+        }
 
         val normalizedReminderMessage = dialog.draftReminderMessage.trim().ifEmpty { null }
 
@@ -367,6 +446,9 @@ class HabitViewModel(
                 scheduledTimes = effectiveTimes,
                 isReminderEnabled = dialog.isReminderEnabled,
                 customReminderMessage = normalizedReminderMessage,
+                endType = dialog.endType,
+                targetSessions = effectiveTargetSessions,
+                endDateEpochDay = effectiveEndDateEpochDay,
             )
         } else {
             updateHabit(
@@ -378,6 +460,9 @@ class HabitViewModel(
                 scheduledTimes = effectiveTimes,
                 isReminderEnabled = dialog.isReminderEnabled,
                 customReminderMessage = normalizedReminderMessage,
+                endType = dialog.endType,
+                targetSessions = effectiveTargetSessions,
+                endDateEpochDay = effectiveEndDateEpochDay,
             )
         }
         dismissHabitDialog()
@@ -396,6 +481,9 @@ class HabitViewModel(
         scheduledTimes: List<LocalTime> = emptyList(),
         isReminderEnabled: Boolean = false,
         customReminderMessage: String? = null,
+        endType: HabitEndType = HabitEndType.ONGOING,
+        targetSessions: Int? = null,
+        endDateEpochDay: Long? = null,
     ) {
         val trimmed = title.trim()
         if (trimmed.isEmpty()) return
@@ -404,6 +492,16 @@ class HabitViewModel(
         val timeZone = timeZoneProvider()
         val safeIntervalValue = intervalValue.coerceAtLeast(1)
         val normalizedTimes = scheduledTimes.distinct().sorted()
+        val normalizedTargetSessions = if (endType == HabitEndType.SESSIONS) {
+            targetSessions?.coerceAtLeast(1) ?: Habit.DEFAULT_TARGET_SESSIONS
+        } else {
+            null
+        }
+        val normalizedEndDateEpochDay = if (endType == HabitEndType.DATE) {
+            endDateEpochDay
+        } else {
+            null
+        }
         val newHabit = Habit(
             id = idGenerator(),
             title = trimmed,
@@ -425,16 +523,21 @@ class HabitViewModel(
             isDeleted = false,
             isReminderEnabled = isReminderEnabled,
             customReminderMessage = customReminderMessage?.trim()?.ifEmpty { null },
+            endType = endType,
+            targetSessions = normalizedTargetSessions,
+            endDateEpochDay = normalizedEndDateEpochDay,
+            makeUpPendingCount = 0,
         )
         // Update local cache and UI state immediately so new rows appear without waiting for disk I/O.
         activeHabitsById = activeHabitsById + (newHabit.id to newHabit)
         syncUiStateFromHabits(activeHabitsById.values.toList(), nowMillis, timeZone)
-        syncReminderForHabit(newHabit)
+        syncReminderForHabit(newHabit, nowMillis, timeZone)
         persistHabit(newHabit)
     }
 
     /**
-     * Updates an existing habit's title, schedule, and reminder settings while preserving its completion count.
+     * Updates an existing habit's title, schedule, duration settings, and reminder settings
+     * while preserving its completion count.
      *
      * Whenever the cadence or prescheduled slots change, `nextDueTimestamp` is recalculated:
      * - [IntervalUnit.PRESCHEDULED] snaps to the next upcoming slot from `nowMillis`.
@@ -449,6 +552,9 @@ class HabitViewModel(
         scheduledTimes: List<LocalTime> = emptyList(),
         isReminderEnabled: Boolean? = null,
         customReminderMessage: String? = null,
+        endType: HabitEndType? = null,
+        targetSessions: Int? = null,
+        endDateEpochDay: Long? = null,
     ) {
         val trimmed = newTitle.trim()
         if (trimmed.isEmpty()) return
@@ -507,6 +613,24 @@ class HabitViewModel(
             existing.customReminderMessage
         }
 
+        val resolvedEndType = endType ?: existing.endType
+        val resolvedTargetSessions = when {
+            endType == null -> existing.targetSessions
+            resolvedEndType == HabitEndType.SESSIONS ->
+                targetSessions?.coerceAtLeast(1) ?: existing.targetSessions ?: Habit.DEFAULT_TARGET_SESSIONS
+            else -> null
+        }
+        val resolvedEndDateEpochDay = when {
+            endType == null -> existing.endDateEpochDay
+            resolvedEndType == HabitEndType.DATE -> endDateEpochDay ?: existing.endDateEpochDay
+            else -> null
+        }
+        val resolvedMakeUpPendingCount = if (resolvedEndType == HabitEndType.ONGOING) {
+            0
+        } else {
+            existing.makeUpPendingCount
+        }
+
         val updatedHabit = existing.copy(
             title = trimmed,
             intervalValue = safeIntervalValue,
@@ -517,10 +641,14 @@ class HabitViewModel(
             updatedAt = nowMillis,
             isReminderEnabled = resolvedReminderEnabled,
             customReminderMessage = resolvedReminderMessage,
+            endType = resolvedEndType,
+            targetSessions = resolvedTargetSessions,
+            endDateEpochDay = resolvedEndDateEpochDay,
+            makeUpPendingCount = resolvedMakeUpPendingCount,
         )
         activeHabitsById = activeHabitsById + (updatedHabit.id to updatedHabit)
         syncUiStateFromHabits(activeHabitsById.values.toList(), nowMillis, timeZone)
-        syncReminderForHabit(updatedHabit)
+        syncReminderForHabit(updatedHabit, nowMillis, timeZone)
         persistHabit(updatedHabit)
     }
 
@@ -530,12 +658,23 @@ class HabitViewModel(
      * Marking complete appends an immutable [HabitCompletionLog] (classified as on-time or late
      * against the active `scheduledDueTimestamp`), increments [Habit.completedCount], and advances
      * `nextDueTimestamp`. Unchecking delegates to [reverseLatestCompletion] to delete the latest
-     * log entry and restore prior scheduling state.
+     * log entry and restore prior scheduling state (reopening a finished session-based temporary
+     * habit when its count drops below target).
      */
     fun toggleHabitCompleted(habitId: String) {
         val existing = activeHabitsById[habitId] ?: return
         val nowMillis = currentTimeMillisProvider()
         val timeZone = timeZoneProvider()
+
+        val isFinished = HabitScheduler.isTemporaryHabitFinished(existing, nowMillis, timeZone)
+        if (isFinished) {
+            if (existing.endType == HabitEndType.SESSIONS) {
+                // Unchecking the final session reopens the temporary habit back into active status.
+                reverseLatestCompletion(habitId = habitId, requireExistingLog = false)
+            }
+            return
+        }
+
         val wasCompleted = HabitScheduler.isCompletedForCurrentCycle(existing, nowMillis, timeZone)
         val nextCompleted = !wasCompleted
 
@@ -544,7 +683,14 @@ class HabitViewModel(
             return
         }
 
+        // If the user unlocked a make-up session and checks off on an off-day before the next regular slot,
+        // log it as a make-up completion so the upcoming regular scheduled slot is preserved.
         val scheduledDue = HabitScheduler.resolveEffectiveNextDueTimestamp(existing, timeZone)
+        if (existing.isTemporary && existing.makeUpPendingCount > 0 && scheduledDue != null && nowMillis < scheduledDue) {
+            completeMakeUpSession(habitId)
+            return
+        }
+
         val status = HabitScheduler.determineCompletionStatus(
             scheduledDueTimestamp = scheduledDue,
             actualActionTimestamp = nowMillis,
@@ -578,11 +724,64 @@ class HabitViewModel(
         activeHabitsById = activeHabitsById + (updatedHabit.id to updatedHabit)
         logsByHabitId = logsByHabitId + (habitId to updatedLogs)
         syncUiStateFromHabits(activeHabitsById.values.toList(), nowMillis, timeZone)
-        syncReminderForHabit(updatedHabit)
+        syncReminderForHabit(updatedHabit, nowMillis, timeZone)
 
         viewModelScope.launch {
             persistMutex.withLock {
                 // Persist parent habit first so the HabitCompletionLog foreign key is guaranteed valid.
+                repository.upsertHabit(updatedHabit)
+                repository.insertCompletionLog(newLog)
+            }
+        }
+    }
+
+    /**
+     * Logs an extra make-up completion for a temporary habit that has [Habit.makeUpPendingCount] `> 0`.
+     *
+     * Increments [Habit.completedCount] and decrements [Habit.makeUpPendingCount] without pushing
+     * [Habit.nextDueTimestamp] past the next scheduled regular occurrence, and automatically cancels
+     * reminders if the make-up session completes the habit's session target.
+     */
+    fun completeMakeUpSession(habitId: String) {
+        val existing = activeHabitsById[habitId] ?: return
+        val nowMillis = currentTimeMillisProvider()
+        val timeZone = timeZoneProvider()
+        if (!existing.isTemporary || existing.makeUpPendingCount <= 0) return
+        if (HabitScheduler.isTemporaryHabitFinished(existing, nowMillis, timeZone)) return
+
+        val newLog = HabitCompletionLog(
+            id = idGenerator(),
+            habitId = existing.id,
+            scheduledDueTimestamp = null,
+            actualActionTimestamp = nowMillis,
+            status = CompletionStatus.COMPLETED_ON_TIME,
+        )
+        val updatedHabit = existing.copy(
+            lastCompletedEpochDay = HabitScheduler.epochDayFor(nowMillis, timeZone),
+            lastCompletedTimestamp = nowMillis,
+            completedCount = existing.completedCount + 1,
+            makeUpPendingCount = (existing.makeUpPendingCount - 1).coerceAtLeast(0),
+            updatedAt = nowMillis,
+        )
+
+        val updatedLogs = sortLogsDesc((logsByHabitId[habitId] ?: emptyList()) + newLog)
+        activeHabitsById = activeHabitsById + (updatedHabit.id to updatedHabit)
+        logsByHabitId = logsByHabitId + (habitId to updatedLogs)
+        val confirmation = if (HabitScheduler.isTemporaryHabitFinished(updatedHabit, nowMillis, timeZone)) {
+            "Make-up logged — you finished \"${updatedHabit.title}\"!"
+        } else {
+            "Make-up session logged for \"${updatedHabit.title}\"! Great job staying with it."
+        }
+        syncUiStateFromHabits(
+            habits = activeHabitsById.values.toList(),
+            nowMillis = nowMillis,
+            timeZone = timeZone,
+            pendingRecoveryOverride = confirmation,
+        )
+        syncReminderForHabit(updatedHabit, nowMillis, timeZone)
+
+        viewModelScope.launch {
+            persistMutex.withLock {
                 repository.upsertHabit(updatedHabit)
                 repository.insertCompletionLog(newLog)
             }
@@ -815,7 +1014,7 @@ class HabitViewModel(
 
     /**
      * Opens the supportive "Get Back on Track" dialog for an overdue habit so the user can
-     * either complete it right now or reset cleanly forward guilt-free.
+     * recover guilt-free (either regular bounce-back or temporary habit Make It Up / Extend Deadline).
      */
     fun openBounceBackDialog(habitId: String) {
         val habit = activeHabitsById[habitId] ?: return
@@ -825,6 +1024,11 @@ class HabitViewModel(
         val encouragement = assessment.encouragementMessage.ifBlank {
             HabitRecoveryEngine.resolveEncouragementMessage(habit)
         }
+        val currentEndDate = habit.endDateEpochDay?.let { LocalDate.fromEpochDays(it) }
+        val extendedEndDate = currentEndDate?.let { end ->
+            val today = Instant.fromEpochMilliseconds(nowMillis).toLocalDateTime(timeZone).date
+            HabitScheduler.advanceDateByOneInterval(if (end < today) today else end, habit)
+        }
         _uiState.update { current ->
             current.copy(
                 bounceBackDialog = BounceBackDialogState(
@@ -833,6 +1037,9 @@ class HabitViewModel(
                     completedCount = habit.completedCount,
                     overdueSummary = assessment.overdueSummary.ifBlank { "Past due" },
                     encouragementMessage = encouragement,
+                    endType = habit.endType,
+                    currentEndDateLabel = currentEndDate?.let { HabitScheduler.formatLocalDate(it) },
+                    extendedEndDateLabel = extendedEndDate?.let { HabitScheduler.formatLocalDate(it) },
                 ),
             )
         }
@@ -849,6 +1056,105 @@ class HabitViewModel(
     fun dismissRecoveryNotice() {
         _uiState.update { current ->
             current.copy(pendingRecoveryMessage = null)
+        }
+    }
+
+    /**
+     * Executes the zero-guilt **"Make It Up"** missed-session choice for a temporary habit:
+     * keeps the original target/end date and unlocks an extra make-up check-off before the habit ends.
+     */
+    fun chooseTemporaryMakeUp(habitId: String) {
+        val initialHabit = activeHabitsById[habitId] ?: return
+        if (!initialHabit.isTemporary) return
+        val nowMillis = currentTimeMillisProvider()
+        val timeZone = timeZoneProvider()
+
+        _uiState.update { current ->
+            if (current.bounceBackDialog?.habitId == habitId) {
+                current.copy(bounceBackDialog = null)
+            } else {
+                current
+            }
+        }
+
+        viewModelScope.launch {
+            persistMutex.withLock {
+                val currentHabit = activeHabitsById[habitId] ?: initialHabit
+                val persistedLogs = repository.getCompletionLogs(habitId)
+                val result = HabitRecoveryEngine.chooseTemporaryMakeUp(
+                    habit = currentHabit,
+                    existingLogs = persistedLogs,
+                    nowMillis = nowMillis,
+                    timeZone = timeZone,
+                    logId = idGenerator(),
+                )
+                repository.upsertHabit(result.updatedHabit)
+                result.newLog?.let { log -> repository.insertCompletionLog(log) }
+
+                val updatedLogs = result.newLog?.let { log ->
+                    sortLogsDesc(persistedLogs + log)
+                } ?: persistedLogs
+
+                activeHabitsById = activeHabitsById + (result.updatedHabit.id to result.updatedHabit)
+                logsByHabitId = logsByHabitId + (habitId to updatedLogs)
+                syncUiStateFromHabits(
+                    habits = activeHabitsById.values.toList(),
+                    nowMillis = nowMillis,
+                    timeZone = timeZone,
+                    pendingRecoveryOverride = result.confirmationMessage,
+                )
+                syncReminderForHabit(result.updatedHabit, nowMillis, timeZone)
+            }
+        }
+    }
+
+    /**
+     * Executes the zero-guilt **"Extend Deadline"** choice for a temporary habit:
+     * advances the end date forward by one schedule interval (or shifts a session-based schedule forward)
+     * so the user gets their full run without cramming.
+     */
+    fun extendTemporaryDeadline(habitId: String) {
+        val initialHabit = activeHabitsById[habitId] ?: return
+        if (!initialHabit.isTemporary) return
+        val nowMillis = currentTimeMillisProvider()
+        val timeZone = timeZoneProvider()
+
+        _uiState.update { current ->
+            if (current.bounceBackDialog?.habitId == habitId) {
+                current.copy(bounceBackDialog = null)
+            } else {
+                current
+            }
+        }
+
+        viewModelScope.launch {
+            persistMutex.withLock {
+                val currentHabit = activeHabitsById[habitId] ?: initialHabit
+                val persistedLogs = repository.getCompletionLogs(habitId)
+                val result = HabitRecoveryEngine.extendTemporaryDeadline(
+                    habit = currentHabit,
+                    existingLogs = persistedLogs,
+                    nowMillis = nowMillis,
+                    timeZone = timeZone,
+                    logId = idGenerator(),
+                )
+                repository.upsertHabit(result.updatedHabit)
+                result.newLog?.let { log -> repository.insertCompletionLog(log) }
+
+                val updatedLogs = result.newLog?.let { log ->
+                    sortLogsDesc(persistedLogs + log)
+                } ?: persistedLogs
+
+                activeHabitsById = activeHabitsById + (result.updatedHabit.id to result.updatedHabit)
+                logsByHabitId = logsByHabitId + (habitId to updatedLogs)
+                syncUiStateFromHabits(
+                    habits = activeHabitsById.values.toList(),
+                    nowMillis = nowMillis,
+                    timeZone = timeZone,
+                    pendingRecoveryOverride = result.confirmationMessage,
+                )
+                syncReminderForHabit(result.updatedHabit, nowMillis, timeZone)
+            }
         }
     }
 
@@ -906,7 +1212,7 @@ class HabitViewModel(
                     timeZone = timeZone,
                     pendingRecoveryOverride = result.confirmationMessage,
                 )
-                syncReminderForHabit(result.updatedHabit)
+                syncReminderForHabit(result.updatedHabit, nowMillis, timeZone)
             }
         }
     }
@@ -975,7 +1281,7 @@ class HabitViewModel(
                 activeHabitsById = activeHabitsById + (restoredHabit.id to restoredHabit)
                 logsByHabitId = logsByHabitId + (habitId to remainingLogs)
                 syncUiStateFromHabits(activeHabitsById.values.toList(), nowMillis, timeZone)
-                syncReminderForHabit(restoredHabit)
+                syncReminderForHabit(restoredHabit, nowMillis, timeZone)
             }
         }
     }
@@ -991,13 +1297,20 @@ class HabitViewModel(
     ) {
         val sortedItems = HabitScheduler.sortedForTime(habits, nowMillis, timeZone)
             .map { habit ->
+                val isTemporaryFinished = HabitScheduler.isTemporaryHabitFinished(habit, nowMillis, timeZone)
+                val temporaryProgressLabel = HabitScheduler.formatTemporaryProgressLabel(habit, nowMillis, timeZone)
                 val latestLog = logsByHabitId[habit.id]?.firstOrNull()
                 val lastCompletedAt = habit.lastCompletedTimestamp
                 val wasResetWithoutCompletion = latestLog?.status == CompletionStatus.MISSED &&
                     (lastCompletedAt == null || latestLog.actualActionTimestamp >= lastCompletedAt)
-                val completedForCycle = !wasResetWithoutCompletion &&
-                    HabitScheduler.isCompletedForCurrentCycle(habit, nowMillis, timeZone)
-                val overdue = if (completedForCycle) {
+                val completedForCycle = if (isTemporaryFinished) {
+                    // Session-capped finished habits render checked so unchecking the final completion reopens them.
+                    habit.endType == HabitEndType.SESSIONS
+                } else {
+                    !wasResetWithoutCompletion &&
+                        HabitScheduler.isCompletedForCurrentCycle(habit, nowMillis, timeZone)
+                }
+                val overdue = if (isTemporaryFinished || completedForCycle) {
                     com.TeckFirst.TeckFirstHabitHelper.domain.OverdueAssessment(isOverdue = false)
                 } else {
                     HabitRecoveryEngine.assessOverdue(habit, nowMillis, timeZone)
@@ -1019,15 +1332,22 @@ class HabitViewModel(
                     ),
                     dueStatusBadge = HabitScheduler.formatDueStatusBadge(habit, nowMillis, timeZone),
                     nextDueTimestamp = HabitScheduler.resolveEffectiveNextDueTimestamp(habit, timeZone),
-                    completionMessage = if (completedForCycle) COMPLETION_MESSAGE else "",
+                    completionMessage = if (!isTemporaryFinished && completedForCycle) COMPLETION_MESSAGE else "",
                     isReminderEnabled = habit.isReminderEnabled,
                     customReminderMessage = habit.customReminderMessage,
                     isOverdue = overdue.isOverdue,
                     overdueSummary = overdue.overdueSummary,
                     recoveryMessage = overdue.encouragementMessage,
+                    endType = habit.endType,
+                    targetSessions = habit.targetSessions,
+                    endDateEpochDay = habit.endDateEpochDay,
+                    makeUpPendingCount = habit.makeUpPendingCount,
+                    temporaryProgressLabel = temporaryProgressLabel,
+                    isTemporaryFinished = isTemporaryFinished,
                 )
             }
-        val (completed, remaining) = sortedItems.partition { it.isCompletedToday }
+        val (finishedTemporary, activeItems) = sortedItems.partition { it.isTemporaryFinished }
+        val (completed, remaining) = activeItems.partition { it.isCompletedToday }
 
         val selectedId = selectedHabitIdFlow.value
         val selectedItem = selectedId?.let { id -> sortedItems.firstOrNull { it.id == id } }
@@ -1070,6 +1390,7 @@ class HabitViewModel(
                 habits = sortedItems,
                 remainingToday = remaining,
                 completedToday = completed,
+                finishedTemporaryHabits = finishedTemporary,
                 selectedHabitDetail = detailState,
                 overdueBannerMessage = overdueBanner,
                 bounceBackDialog = current.bounceBackDialog?.takeIf { it.habitId in activeIds },
@@ -1121,8 +1442,19 @@ class HabitViewModel(
                 .thenByDescending { it.id },
         )
 
-    private fun syncReminderForHabit(habit: Habit) {
-        if (habit.isReminderEnabled && !habit.isDeleted) {
+    private fun defaultEndDateForNow(): LocalDate =
+        Instant.fromEpochMilliseconds(currentTimeMillisProvider())
+            .toLocalDateTime(timeZoneProvider())
+            .date
+            .plus(DEFAULT_TEMPORARY_DAYS_DURATION, DateTimeUnit.DAY)
+
+    private fun syncReminderForHabit(
+        habit: Habit,
+        nowMillis: Long = currentTimeMillisProvider(),
+        timeZone: TimeZone = timeZoneProvider(),
+    ) {
+        val isFinished = HabitScheduler.isTemporaryHabitFinished(habit, nowMillis, timeZone)
+        if (habit.isReminderEnabled && !habit.isDeleted && !isFinished) {
             reminderScheduler.scheduleReminder(habit)
         } else {
             reminderScheduler.cancelReminder(habit.id)
@@ -1277,6 +1609,7 @@ class HabitViewModel(
         /** Supportive feedback shown beneath any habit currently marked complete for its active cycle. */
         const val COMPLETION_MESSAGE = "Great job showing up today!"
         private const val MAX_REMINDER_MESSAGE_LENGTH = 140
+        private const val DEFAULT_TEMPORARY_DAYS_DURATION = 7
 
         /** Manual [ViewModelProvider.Factory] wiring [HabitViewModel] dependencies without a DI framework. */
         fun factory(

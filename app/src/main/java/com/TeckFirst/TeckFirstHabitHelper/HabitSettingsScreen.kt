@@ -268,7 +268,7 @@ fun HabitSettingsScreen(
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = "Version 0.9.1 • Flexible intervals, completion logs, and zero-guilt bounce-back recovery.",
+                            text = "Version 98 • Flexible intervals, temporary habits, completion logs, and zero-guilt bounce-back recovery.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

@@ -251,8 +251,105 @@ object HabitScheduler {
     }
 
     /**
+     * Returns `true` when [habit] is a temporary habit that has met its ending condition at
+     * [nowMillis] in [timeZone]:
+     * - [HabitEndType.ONGOING]: always `false`.
+     * - [HabitEndType.SESSIONS]: `completedCount >= max(1, targetSessions)`.
+     * - [HabitEndType.DATE]: strictly past `endDateEpochDay` (`todayEpochDay > endDateEpochDay`),
+     *   so the habit remains active through the end date inclusively.
+     */
+    fun isTemporaryHabitFinished(
+        habit: Habit,
+        nowMillis: Long,
+        timeZone: TimeZone,
+    ): Boolean {
+        if (habit.isDeleted) return false
+        return when (habit.endType) {
+            HabitEndType.ONGOING -> false
+            HabitEndType.SESSIONS -> {
+                val target = habit.targetSessions ?: return false
+                habit.completedCount >= target.coerceAtLeast(1)
+            }
+
+            HabitEndType.DATE -> {
+                val endEpochDay = habit.endDateEpochDay ?: return false
+                epochDayFor(nowMillis, timeZone) > endEpochDay
+            }
+        }
+    }
+
+    /**
+     * Formats clear progress or deadline text for temporary habits (e.g., `"3 of 7 sessions"`,
+     * `"Ends Dec 31, 2026"`, `"Ends today (Dec 31, 2026)"`, or `"Ended Dec 31, 2026"`).
+     * Returns `null` for ongoing habits.
+     */
+    fun formatTemporaryProgressLabel(
+        habit: Habit,
+        nowMillis: Long,
+        timeZone: TimeZone,
+    ): String? = when (habit.endType) {
+        HabitEndType.ONGOING -> null
+        HabitEndType.SESSIONS -> {
+            val target = habit.targetSessions?.coerceAtLeast(1) ?: return null
+            val noun = if (target == 1) "session" else "sessions"
+            "${habit.completedCount} of $target $noun"
+        }
+
+        HabitEndType.DATE -> {
+            val endEpochDay = habit.endDateEpochDay ?: return null
+            val endDate = LocalDate.fromEpochDays(endEpochDay)
+            val todayEpochDay = epochDayFor(nowMillis, timeZone)
+            val formattedDate = formatLocalDate(endDate)
+            when {
+                todayEpochDay > endEpochDay -> "Ended $formattedDate"
+                todayEpochDay == endEpochDay -> "Ends today ($formattedDate)"
+                else -> "Ends $formattedDate"
+            }
+        }
+    }
+
+    /**
+     * Advances [baseDate] forward by one schedule interval for [habit] when extending a temporary
+     * habit's deadline:
+     * - [IntervalUnit.DAYS]: `+ max(1, intervalValue)` days (e.g., +1 day for daily, +3 days for every 3 days).
+     * - [IntervalUnit.HOURS]: `+ ceil(intervalValue / 24)` days (at least +1 day).
+     * - [IntervalUnit.PRESCHEDULED]: next calendar date strictly after [baseDate] whose weekday is in
+     *   [Habit.scheduledDays] (e.g., +1 week for a weekly Thursday habit, +1 day for an everyday schedule).
+     * - [IntervalUnit.UNSCHEDULED]: `+ 1` day.
+     */
+    fun advanceDateByOneInterval(
+        baseDate: LocalDate,
+        habit: Habit,
+    ): LocalDate = when (habit.intervalUnit) {
+        IntervalUnit.DAYS -> baseDate.plus(habit.intervalValue.coerceAtLeast(1), DateTimeUnit.DAY)
+        IntervalUnit.HOURS -> {
+            val daysToAdd = ((habit.intervalValue.coerceAtLeast(1) + 23) / 24).coerceAtLeast(1)
+            baseDate.plus(daysToAdd, DateTimeUnit.DAY)
+        }
+
+        IntervalUnit.PRESCHEDULED -> {
+            if (habit.scheduledDays.isEmpty()) {
+                baseDate.plus(1, DateTimeUnit.DAY)
+            } else {
+                var extended: LocalDate? = null
+                for (dayOffset in 1..7) {
+                    val candidate = baseDate.plus(dayOffset, DateTimeUnit.DAY)
+                    if (candidate.dayOfWeek in habit.scheduledDays) {
+                        extended = candidate
+                        break
+                    }
+                }
+                extended ?: baseDate.plus(7, DateTimeUnit.DAY)
+            }
+        }
+
+        IntervalUnit.UNSCHEDULED -> baseDate.plus(1, DateTimeUnit.DAY)
+    }
+
+    /**
      * Formats a concise human-readable due-status badge for [habit] at [nowMillis] in [timeZone].
      *
+     * - Finished temporary habits: `"Finished"`.
      * - [IntervalUnit.PRESCHEDULED]: `"Due now"`, `"Due at H:MM AM/PM"` (same local day),
      *   `"Next: Mon at H:MM AM/PM"` (subsequent local day), or `"Unscheduled"` if no slots exist.
      * - [IntervalUnit.HOURS] / [IntervalUnit.DAYS]: `"Due now"`, `"Due in N minutes/hours"`,
@@ -264,6 +361,9 @@ object HabitScheduler {
         nowMillis: Long,
         timeZone: TimeZone,
     ): String {
+        if (isTemporaryHabitFinished(habit, nowMillis, timeZone)) {
+            return "Finished"
+        }
         if (habit.intervalUnit == IntervalUnit.UNSCHEDULED) {
             return if (isCompletedForCurrentCycle(habit, nowMillis, timeZone)) {
                 "Completed today"

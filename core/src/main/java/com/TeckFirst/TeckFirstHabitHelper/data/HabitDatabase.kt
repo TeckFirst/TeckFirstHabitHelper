@@ -19,11 +19,12 @@ import androidx.sqlite.execSQL
  *   `lastCompletedTimestamp`, `nextDueTimestamp`) via [MIGRATION_1_2].
  * - **v3 (V0.5):** Adds prescheduled day/time columns (`scheduledDays`, `scheduledTimes`) via [MIGRATION_2_3].
  * - **v4 (V0.6):** Adds the append-only `habit_completion_logs` event table via [MIGRATION_3_4].
- * - **v5 (V0.7–V0.9):** Adds per-habit reminder settings (`isReminderEnabled`, `customReminderMessage`) via [MIGRATION_4_5].
+ * - **v5 (V0.7–V0.9.1):** Adds per-habit reminder settings (`isReminderEnabled`, `customReminderMessage`) via [MIGRATION_4_5].
+ * - **v6 (V98):** Adds temporary habit fields (`endType`, `targetSessions`, `endDateEpochDay`, `makeUpPendingCount`) via [MIGRATION_5_6].
  */
 @Database(
     entities = [HabitEntity::class, HabitCompletionLogEntity::class],
-    version = 5,
+    version = 6,
     exportSchema = false,
 )
 @ColumnTypeConverters(HabitTypeConverters::class)
@@ -74,6 +75,13 @@ abstract class HabitDatabase : RoomDatabase() {
             "ALTER TABLE habits ADD COLUMN customReminderMessage TEXT",
         )
 
+        private val MIGRATION_5_6_STATEMENTS = listOf(
+            "ALTER TABLE habits ADD COLUMN endType TEXT NOT NULL DEFAULT 'ongoing'",
+            "ALTER TABLE habits ADD COLUMN targetSessions INTEGER",
+            "ALTER TABLE habits ADD COLUMN endDateEpochDay INTEGER",
+            "ALTER TABLE habits ADD COLUMN makeUpPendingCount INTEGER NOT NULL DEFAULT 0",
+        )
+
         /** Non-destructive v1 -> v2 migration defaulting legacy V0.2/V0.3 rows to `"Every 1 day"`. */
         val MIGRATION_1_2: Migration = sqlMigration(1, 2, MIGRATION_1_2_STATEMENTS)
 
@@ -86,12 +94,16 @@ abstract class HabitDatabase : RoomDatabase() {
         /** Non-destructive v4 -> v5 migration adding reminder toggle and optional custom message columns. */
         val MIGRATION_4_5: Migration = sqlMigration(4, 5, MIGRATION_4_5_STATEMENTS)
 
+        /** Non-destructive v5 -> v6 migration adding temporary habit columns and defaulting existing rows to `ongoing`. */
+        val MIGRATION_5_6: Migration = sqlMigration(5, 6, MIGRATION_5_6_STATEMENTS)
+
         /** All sequential non-destructive migrations to register on every platform database builder. */
         val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_1_2,
             MIGRATION_2_3,
             MIGRATION_3_4,
             MIGRATION_4_5,
+            MIGRATION_5_6,
         )
 
         private fun sqlMigration(

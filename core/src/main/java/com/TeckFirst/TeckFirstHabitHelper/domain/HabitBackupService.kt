@@ -138,6 +138,26 @@ class HabitBackupService(
                 scheduledTimes.add(parsedTime)
             }
 
+            val endType = HabitEndType.parseStrict(dto.endType)
+                ?: return BackupImportResult.Failure(
+                    "Habit '${dto.title}' has unknown duration type '${dto.endType}'.",
+                )
+            if (endType == HabitEndType.SESSIONS && (dto.targetSessions == null || dto.targetSessions < 1)) {
+                return BackupImportResult.Failure(
+                    "Temporary habit '${dto.title}' requires a target session count of at least 1.",
+                )
+            }
+            if (endType == HabitEndType.DATE && dto.endDateEpochDay == null) {
+                return BackupImportResult.Failure(
+                    "Temporary habit '${dto.title}' is missing its end date.",
+                )
+            }
+            if (dto.makeUpPendingCount < 0) {
+                return BackupImportResult.Failure(
+                    "Habit '${dto.title}' has a negative make-up session count.",
+                )
+            }
+
             validatedHabits.add(
                 Habit(
                     id = dto.id,
@@ -154,6 +174,10 @@ class HabitBackupService(
                     isDeleted = dto.isDeleted,
                     isReminderEnabled = dto.isReminderEnabled,
                     customReminderMessage = dto.customReminderMessage,
+                    endType = endType,
+                    targetSessions = if (endType == HabitEndType.SESSIONS) dto.targetSessions else null,
+                    endDateEpochDay = if (endType == HabitEndType.DATE) dto.endDateEpochDay else null,
+                    makeUpPendingCount = if (endType == HabitEndType.ONGOING) 0 else dto.makeUpPendingCount,
                 ),
             )
         }
@@ -225,6 +249,10 @@ class HabitBackupService(
         isDeleted = isDeleted,
         isReminderEnabled = isReminderEnabled,
         customReminderMessage = customReminderMessage,
+        endType = endType.storageKey,
+        targetSessions = targetSessions,
+        endDateEpochDay = endDateEpochDay,
+        makeUpPendingCount = makeUpPendingCount,
     )
 
     private fun HabitCompletionLog.toBackupDto(): HabitCompletionLogBackupDto =
@@ -275,6 +303,10 @@ private data class HabitBackupDto(
     val isDeleted: Boolean = false,
     val isReminderEnabled: Boolean = false,
     val customReminderMessage: String? = null,
+    val endType: String = HabitEndType.ONGOING.storageKey,
+    val targetSessions: Int? = null,
+    val endDateEpochDay: Long? = null,
+    val makeUpPendingCount: Int = 0,
 )
 
 @Serializable

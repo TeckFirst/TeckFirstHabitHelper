@@ -1,6 +1,7 @@
 package com.TeckFirst.TeckFirstHabitHelper.domain
 
 import kotlinx.datetime.DateTimeUnit
+import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.atStartOfDayIn
 import kotlinx.datetime.plus
@@ -75,7 +76,7 @@ object HabitRecoveryEngine {
      * Evaluates whether [habit] has missed a scheduled due window at [nowMillis] in [timeZone].
      *
      * Rules (zero streak-punishment — never mutates [Habit.completedCount]):
-     * - Soft-deleted, unscheduled, or already-completed-for-cycle habits are never overdue.
+     * - Soft-deleted, finished temporary, unscheduled, or already-completed-for-cycle habits are never overdue.
      * - [IntervalUnit.DAYS]: on time throughout the entire local due day; overdue once the local
      *   calendar date is strictly past the due date (`todayEpochDay > dueEpochDay`).
      * - [IntervalUnit.HOURS] & [IntervalUnit.PRESCHEDULED]: overdue once `nowMillis > effectiveDue`.
@@ -85,7 +86,7 @@ object HabitRecoveryEngine {
         nowMillis: Long,
         timeZone: TimeZone = TimeZone.currentSystemDefault(),
     ): OverdueAssessment {
-        if (habit.isDeleted) {
+        if (habit.isDeleted || HabitScheduler.isTemporaryHabitFinished(habit, nowMillis, timeZone)) {
             return OverdueAssessment(isOverdue = false)
         }
         if (HabitScheduler.isCompletedForCurrentCycle(habit, nowMillis, timeZone)) {
@@ -232,6 +233,120 @@ object HabitRecoveryEngine {
                 )
             }
         }
+    }
+
+    /**
+     * Zero-guilt missed-session choice **"Make It Up"** for a temporary habit:
+     * - Keeps the original [Habit.targetSessions] and [Habit.endDateEpochDay] completely unchanged.
+     * - Marks the habit as eligible for an extra make-up check-off by incrementing [Habit.makeUpPendingCount].
+     * - Records at most one [CompletionStatus.MISSED] log for the overdue window (idempotent).
+     * - Advances [Habit.nextDueTimestamp] cleanly forward so overdue prompts clear without penalizing [Habit.completedCount].
+     */
+    fun chooseTemporaryMakeUp(
+        habit: Habit,
+        existingLogs: List<HabitCompletionLog>,
+        nowMillis: Long,
+        timeZone: TimeZone,
+        logId: String,
+    ): BounceBackResult {
+        val missedWindow = HabitScheduler.resolveEffectiveNextDueTimestamp(habit, timeZone)
+        val alreadyLoggedMissed = missedWindow != null && existingLogs.any { log ->
+            log.status == CompletionStatus.MISSED && log.scheduledDueTimestamp == missedWindow
+        }
+        val missedLog = if (missedWindow != null && !alreadyLoggedMissed) {
+            HabitCompletionLog(
+                id = logId,
+                habitId = habit.id,
+                scheduledDueTimestamp = missedWindow,
+                actualActionTimestamp = nowMillis,
+                status = CompletionStatus.MISSED,
+            )
+        } else {
+            null
+        }
+
+        val freshNextDue = calculateFreshForwardNextDue(habit, nowMillis, timeZone)
+        val updatedHabit = habit.copy(
+            nextDueTimestamp = freshNextDue,
+            makeUpPendingCount = habit.makeUpPendingCount + 1,
+            updatedAt = nowMillis,
+        )
+        return BounceBackResult(
+            updatedHabit = updatedHabit,
+            newLog = missedLog,
+            confirmationMessage = "Make-up session unlocked for \"${habit.title}\" — log it any day before your habit ends!",
+        )
+    }
+
+    /**
+     * Zero-guilt missed-session choice **"Extend Deadline"** for a temporary habit:
+     * - For [HabitEndType.DATE]: pushes [Habit.endDateEpochDay] forward by one schedule interval via
+     *   [HabitScheduler.advanceDateByOneInterval] (e.g., +1 week for a weekly Thursday habit, +1 day for a daily habit).
+     * - For [HabitEndType.SESSIONS]: preserves [Habit.targetSessions] and shifts the schedule cleanly forward
+     *   by one interval so the user finishes all sessions without cramming.
+     * - Records at most one [CompletionStatus.MISSED] log if the habit was actively overdue, preserves
+     *   [Habit.completedCount], and does not add a make-up obligation.
+     */
+    fun extendTemporaryDeadline(
+        habit: Habit,
+        existingLogs: List<HabitCompletionLog>,
+        nowMillis: Long,
+        timeZone: TimeZone,
+        logId: String,
+    ): BounceBackResult {
+        val wasFinished = HabitScheduler.isTemporaryHabitFinished(habit, nowMillis, timeZone)
+        val missedWindow = if (wasFinished) null else HabitScheduler.resolveEffectiveNextDueTimestamp(habit, timeZone)
+        val alreadyLoggedMissed = missedWindow != null && existingLogs.any { log ->
+            log.status == CompletionStatus.MISSED && log.scheduledDueTimestamp == missedWindow
+        }
+        val missedLog = if (missedWindow != null && !alreadyLoggedMissed) {
+            HabitCompletionLog(
+                id = logId,
+                habitId = habit.id,
+                scheduledDueTimestamp = missedWindow,
+                actualActionTimestamp = nowMillis,
+                status = CompletionStatus.MISSED,
+            )
+        } else {
+            null
+        }
+
+        val today = Instant.fromEpochMilliseconds(nowMillis).toLocalDateTime(timeZone).date
+        val newEndDate = if (habit.endType == HabitEndType.DATE && habit.endDateEpochDay != null) {
+            val currentEnd = LocalDate.fromEpochDays(habit.endDateEpochDay)
+            val baseDate = if (currentEnd < today) today else currentEnd
+            HabitScheduler.advanceDateByOneInterval(baseDate, habit)
+        } else {
+            null
+        }
+
+        val freshNextDue = if (wasFinished) {
+            HabitScheduler.calculateNextDueOnCreate(
+                nowMillis = nowMillis,
+                intervalUnit = habit.intervalUnit,
+                scheduledDays = habit.scheduledDays,
+                scheduledTimes = habit.scheduledTimes,
+                timeZone = timeZone,
+            )
+        } else {
+            calculateFreshForwardNextDue(habit, nowMillis, timeZone)
+        }
+
+        val updatedHabit = habit.copy(
+            endDateEpochDay = newEndDate?.toEpochDays() ?: habit.endDateEpochDay,
+            nextDueTimestamp = freshNextDue,
+            updatedAt = nowMillis,
+        )
+        val message = if (newEndDate != null) {
+            "Deadline extended to ${HabitScheduler.formatLocalDate(newEndDate)} for \"${habit.title}\"."
+        } else {
+            "Schedule shifted forward for \"${habit.title}\" — finish at your pace without cramming."
+        }
+        return BounceBackResult(
+            updatedHabit = updatedHabit,
+            newLog = missedLog,
+            confirmationMessage = message,
+        )
     }
 
     /**

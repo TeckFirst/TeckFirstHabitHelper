@@ -68,7 +68,8 @@ object HabitReminderPlanner {
 
     /**
      * Computes the next [ReminderPlan] for [habit] relative to [nowMillis] in [timeZone],
-     * or returns `null` if reminders are disabled, the habit is soft-deleted, or it is unscheduled.
+     * or returns `null` if reminders are disabled, the habit is soft-deleted, it is unscheduled,
+     * or it is a temporary habit that has already finished (or whose next trigger would fall past its end date).
      */
     fun calculateNextReminderPlan(
         habit: Habit,
@@ -77,6 +78,7 @@ object HabitReminderPlanner {
     ): ReminderPlan? {
         if (!habit.isReminderEnabled || habit.isDeleted) return null
         if (habit.intervalUnit == IntervalUnit.UNSCHEDULED) return null
+        if (HabitScheduler.isTemporaryHabitFinished(habit, nowMillis, timeZone)) return null
 
         val dueTimestamp = HabitScheduler.resolveEffectiveNextDueTimestamp(habit, timeZone)
         val triggerAtMillis: Long = when (habit.intervalUnit) {
@@ -85,6 +87,14 @@ object HabitReminderPlanner {
             IntervalUnit.PRESCHEDULED -> calculatePrescheduledTriggerMillis(habit, dueTimestamp, nowMillis, timeZone)
                 ?: return null
             IntervalUnit.UNSCHEDULED -> return null
+        }
+
+        // Never schedule a reminder past a date-based temporary habit's inclusive end date.
+        if (habit.endType == HabitEndType.DATE) {
+            val endEpochDay = habit.endDateEpochDay
+            if (endEpochDay != null && HabitScheduler.epochDayFor(triggerAtMillis, timeZone) > endEpochDay) {
+                return null
+            }
         }
 
         val useExactAlarm = habit.intervalUnit == IntervalUnit.HOURS ||

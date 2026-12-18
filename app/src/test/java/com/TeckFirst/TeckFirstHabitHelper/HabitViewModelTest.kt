@@ -3,12 +3,16 @@ package com.TeckFirst.TeckFirstHabitHelper
 import com.TeckFirst.TeckFirstHabitHelper.domain.CompletionStatus
 import com.TeckFirst.TeckFirstHabitHelper.domain.Habit
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitCompletionLog
+import com.TeckFirst.TeckFirstHabitHelper.domain.HabitEndType
+import com.TeckFirst.TeckFirstHabitHelper.domain.HabitReminderScheduler
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitScheduler
 import com.TeckFirst.TeckFirstHabitHelper.domain.InMemoryHabitRepository
 import com.TeckFirst.TeckFirstHabitHelper.domain.IntervalUnit
 import kotlinx.coroutines.test.runTest
+import kotlinx.datetime.DayOfWeek
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.LocalTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.atStartOfDayIn
 import kotlinx.datetime.toInstant
@@ -963,5 +967,154 @@ class HabitViewModelTest {
             com.TeckFirst.TeckFirstHabitHelper.domain.ThemeMode.SYSTEM,
             restartedVm.uiState.value.themeMode,
         )
+    }
+
+    @Test
+    fun temporarySessionHabit_finishesAtTargetCancelsRemindersAndReopensWhenUnchecked() = runTest {
+        var nowMillis = utcMillis(2026, 12, 10, 10, 0)
+        val scheduledIds = mutableListOf<String>()
+        val cancelledIds = mutableListOf<String>()
+        val fakeScheduler = object : HabitReminderScheduler {
+            override fun scheduleReminder(habit: Habit) {
+                scheduledIds += habit.id
+            }
+
+            override fun cancelReminder(habitId: String) {
+                cancelledIds += habitId
+            }
+
+            override suspend fun rescheduleAllReminders(habits: List<Habit>) = Unit
+        }
+        val repo = InMemoryHabitRepository()
+        val vm = HabitViewModel(
+            repository = repo,
+            currentTimeMillisProvider = { nowMillis },
+            timeZoneProvider = { utc },
+            reminderScheduler = fakeScheduler,
+        )
+
+        // Dialog validation rejects < 1 target sessions
+        vm.openCreateHabitDialog()
+        vm.onDialogTitleChange("Physical Therapy")
+        vm.onDialogEndTypeChange(HabitEndType.SESSIONS)
+        vm.onDialogTargetSessionsChange("0")
+        vm.onDialogReminderEnabledChange(true)
+        vm.saveHabitFromDialog()
+        assertTrue(vm.uiState.value.editorDialog?.showTargetSessionsError == true)
+        assertTrue(vm.uiState.value.habits.isEmpty())
+
+        // Valid 2-session temporary habit saves cleanly
+        vm.onDialogTargetSessionsChange("2")
+        vm.saveHabitFromDialog()
+        assertNull(vm.uiState.value.editorDialog)
+
+        val created = vm.uiState.value.remainingToday.single()
+        assertEquals("0 of 2 sessions", created.temporaryProgressLabel)
+        assertFalse(created.isTemporaryFinished)
+        assertTrue(created.id in scheduledIds)
+
+        // Complete session 1 on Dec 10
+        vm.toggleHabitCompleted(created.id)
+        assertEquals(1, vm.uiState.value.completedToday.single().completedCount)
+        assertEquals("1 of 2 sessions", vm.uiState.value.completedToday.single().temporaryProgressLabel)
+        assertTrue(vm.uiState.value.finishedTemporaryHabits.isEmpty())
+
+        // Advance to Dec 11 and complete session 2 (final session)
+        nowMillis = utcMillis(2026, 12, 11, 10, 0)
+        vm.refreshForCurrentDate()
+        assertEquals(1, vm.uiState.value.remainingToday.size)
+        cancelledIds.clear()
+
+        vm.toggleHabitCompleted(created.id)
+        assertTrue(vm.uiState.value.remainingToday.isEmpty())
+        assertTrue(vm.uiState.value.completedToday.isEmpty())
+        val finished = vm.uiState.value.finishedTemporaryHabits.single()
+        assertTrue(finished.isTemporaryFinished)
+        assertEquals(2, finished.completedCount)
+        assertEquals("2 of 2 sessions", finished.temporaryProgressLabel)
+        assertEquals("Finished", finished.dueStatusBadge)
+        assertTrue("Reminder must be canceled when finished", created.id in cancelledIds)
+
+        // Unchecking the final completion (even on a later day) reopens the habit and reschedules reminders
+        nowMillis = utcMillis(2026, 12, 12, 10, 0)
+        scheduledIds.clear()
+        vm.toggleHabitCompleted(created.id)
+        assertTrue(vm.uiState.value.finishedTemporaryHabits.isEmpty())
+        val reopened = vm.uiState.value.remainingToday.single()
+        assertFalse(reopened.isTemporaryFinished)
+        assertEquals(1, reopened.completedCount)
+        assertEquals("1 of 2 sessions", reopened.temporaryProgressLabel)
+        assertTrue("Reminder should reschedule when reopened", created.id in scheduledIds)
+    }
+
+    @Test
+    fun temporaryDateHabit_expiresAfterEndDateAndSupportsMakeUpAndExtendDeadline() = runTest {
+        val dec31 = LocalDate(2026, 12, 31) // Thursday
+        // Missed Thursday Dec 10 at 18:00; current time is Friday Dec 11 at 10:00
+        var nowMillis = utcMillis(2026, 12, 11, 10, 0)
+        val initialHabit = Habit(
+            id = "temp-thu-vm",
+            title = "Thursday Guitar",
+            intervalValue = 1,
+            intervalUnit = IntervalUnit.PRESCHEDULED,
+            scheduledDays = setOf(DayOfWeek.THURSDAY),
+            scheduledTimes = listOf(LocalTime(18, 0)),
+            nextDueTimestamp = utcMillis(2026, 12, 10, 18, 0),
+            completedCount = 2,
+            updatedAt = nowMillis,
+            endType = HabitEndType.DATE,
+            endDateEpochDay = dec31.toEpochDays(),
+            isReminderEnabled = true,
+        )
+        val repo = InMemoryHabitRepository(initialHabits = listOf(initialHabit))
+        val vm = HabitViewModel(
+            repository = repo,
+            currentTimeMillisProvider = { nowMillis },
+            timeZoneProvider = { utc },
+        )
+
+        // Initially overdue on Friday Dec 11
+        val overdueItem = vm.uiState.value.remainingToday.single()
+        assertTrue(overdueItem.isOverdue)
+        assertEquals("Ends Dec 31, 2026", overdueItem.temporaryProgressLabel)
+
+        // 1) Choose "Make It Up": keeps Dec 31 end date, clears overdue, unlocks make-up slot
+        vm.chooseTemporaryMakeUp(initialHabit.id)
+        val afterMakeUpChoice = vm.uiState.value.remainingToday.single()
+        assertFalse(afterMakeUpChoice.isOverdue)
+        assertEquals(dec31.toEpochDays(), afterMakeUpChoice.endDateEpochDay)
+        assertEquals(1, afterMakeUpChoice.makeUpPendingCount)
+        assertTrue(afterMakeUpChoice.canLogMakeUp)
+        assertEquals(utcMillis(2026, 12, 17, 18, 0), afterMakeUpChoice.nextDueTimestamp)
+
+        // Log the make-up on Saturday Dec 12: increments count, clears make-up, preserves Thu Dec 17 slot
+        nowMillis = utcMillis(2026, 12, 12, 14, 0)
+        vm.completeMakeUpSession(initialHabit.id)
+        val afterMakeUpLogged = vm.uiState.value.habits.single()
+        assertEquals(3, afterMakeUpLogged.completedCount)
+        assertEquals(0, afterMakeUpLogged.makeUpPendingCount)
+        assertEquals(utcMillis(2026, 12, 17, 18, 0), afterMakeUpLogged.nextDueTimestamp)
+
+        // 2) Miss Thursday Dec 17 -> on Friday Dec 18 choose "Extend Deadline" (+1 week to Jan 7, 2027)
+        nowMillis = utcMillis(2026, 12, 18, 10, 0)
+        vm.refreshForCurrentDate()
+        assertTrue(vm.uiState.value.remainingToday.single().isOverdue)
+
+        vm.extendTemporaryDeadline(initialHabit.id)
+        val afterExtend = vm.uiState.value.remainingToday.single()
+        assertFalse(afterExtend.isOverdue)
+        assertEquals(LocalDate(2027, 1, 7).toEpochDays(), afterExtend.endDateEpochDay)
+        assertEquals("Ends Jan 7, 2027", afterExtend.temporaryProgressLabel)
+
+        // 3) Inclusive on Jan 7, 2027 -> active; Jan 8, 2027 -> moves to finishedTemporaryHabits
+        nowMillis = utcMillis(2027, 1, 7, 23, 0)
+        vm.refreshForCurrentDate()
+        assertTrue(vm.uiState.value.finishedTemporaryHabits.isEmpty())
+
+        nowMillis = utcMillis(2027, 1, 8, 0, 5)
+        vm.refreshForCurrentDate()
+        assertTrue(vm.uiState.value.remainingToday.isEmpty())
+        assertEquals(1, vm.uiState.value.finishedTemporaryHabits.size)
+        assertEquals("Ended Jan 7, 2027", vm.uiState.value.finishedTemporaryHabits.single().temporaryProgressLabel)
     }
 }

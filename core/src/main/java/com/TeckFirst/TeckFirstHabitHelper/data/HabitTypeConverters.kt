@@ -2,6 +2,7 @@ package com.TeckFirst.TeckFirstHabitHelper.data
 
 import androidx.room3.ColumnTypeConverter
 import com.TeckFirst.TeckFirstHabitHelper.domain.CompletionStatus
+import com.TeckFirst.TeckFirstHabitHelper.domain.HabitEndType
 import com.TeckFirst.TeckFirstHabitHelper.domain.IntervalUnit
 import kotlinx.datetime.DayOfWeek
 import kotlinx.datetime.LocalTime
@@ -35,6 +36,14 @@ class HabitTypeConverters {
     @ColumnTypeConverter
     fun toCompletionStatus(value: String): CompletionStatus =
         CompletionStatus.entries.firstOrNull { it.name == value } ?: CompletionStatus.COMPLETED_ON_TIME
+
+    /** Serializes [HabitEndType] using its lowercase [HabitEndType.storageKey] (`"ongoing"`, `"sessions"`, `"date"`). */
+    @ColumnTypeConverter
+    fun fromHabitEndType(endType: HabitEndType): String = endType.storageKey
+
+    /** Deserializes a stored [HabitEndType] value, defaulting safely to [HabitEndType.ONGOING]. */
+    @ColumnTypeConverter
+    fun toHabitEndType(value: String): HabitEndType = HabitEndType.fromStorageKey(value)
 
     /**
      * Serializes a set of [DayOfWeek] values in canonical Monday..Sunday order (e.g., `"MONDAY,WEDNESDAY,FRIDAY"`).
