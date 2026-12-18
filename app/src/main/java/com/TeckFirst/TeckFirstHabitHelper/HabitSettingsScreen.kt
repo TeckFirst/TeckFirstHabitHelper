@@ -24,6 +24,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -249,31 +250,10 @@ fun HabitSettingsScreen(
                 }
             }
 
-            item(key = "about_card") {
-                Card(
+            item(key = "about_and_privacy_card") {
+                AboutAndPrivacyCard(
                     modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    ),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(
-                            text = "TeckFirst Habit Helper",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = "Version 98 • Flexible intervals, temporary habits, completion logs, and zero-guilt bounce-back recovery.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
+                )
             }
         }
     }
@@ -478,6 +458,118 @@ private fun HabitSettingsScreenDarkPreview() {
             onImportBackupClick = {},
             onDismissBackupNotice = {},
         )
+    }
+}
+
+/**
+ * Settings card presenting app metadata (Version 105, publisher TeckFirst) and an explicit
+ * offline-first privacy guarantee confirming local-only storage and zero personal data collection.
+ */
+@Composable
+fun AboutAndPrivacyCard(
+    modifier: Modifier = Modifier,
+) {
+    Card(
+        modifier = modifier,
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "About & Privacy",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "TeckFirst Habit Helper",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "Version 105 • Published by TeckFirst",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = "Flexible intervals, temporary habits, completion logs, and zero-guilt bounce-back recovery.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "100% Offline-First • Zero Data Collection",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = "TeckFirst Habit Helper is 100% offline-first. All habits, schedules, " +
+                            "completion logs, and preferences are stored locally on your device, and " +
+                            "the app collects zero personal data.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "• Local-only storage: Your data stays strictly on this device unless you explicitly export a JSON backup.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "• No tracking or accounts: Zero analytics, zero ads, zero third-party sharing, and no internet permission.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "• On-device reminders: Notifications are scheduled locally on Android without any external servers.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Preview(showBackground = true, name = "About & Privacy Card (Light)")
+@Composable
+private fun AboutAndPrivacyCardLightPreview() {
+    TeckFirstHebitHelperTheme(darkTheme = false) {
+        Surface(color = MaterialTheme.colorScheme.background) {
+            AboutAndPrivacyCard(modifier = Modifier.padding(16.dp))
+        }
+    }
+}
+
+@Preview(showBackground = true, name = "About & Privacy Card (Dark)")
+@Composable
+private fun AboutAndPrivacyCardDarkPreview() {
+    TeckFirstHebitHelperTheme(darkTheme = true) {
+        Surface(color = MaterialTheme.colorScheme.background) {
+            AboutAndPrivacyCard(modifier = Modifier.padding(16.dp))
+        }
     }
 }
 
