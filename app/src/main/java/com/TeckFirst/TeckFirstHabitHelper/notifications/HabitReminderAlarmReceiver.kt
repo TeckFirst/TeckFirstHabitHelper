@@ -3,7 +3,7 @@ package com.TeckFirst.TeckFirstHabitHelper.notifications
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import com.TeckFirst.TeckFirstHabitHelper.data.HabitDatabase
+import com.TeckFirst.TeckFirstHabitHelper.data.HabitDatabaseProvider
 import com.TeckFirst.TeckFirstHabitHelper.data.RoomHabitRepository
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitScheduler
 import kotlinx.coroutines.CoroutineScope
@@ -29,11 +29,8 @@ class HabitReminderAlarmReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                val database = HabitDatabase.getInstance(appContext)
-                val repository = RoomHabitRepository(
-                    habitDao = database.habitDao(),
-                    completionLogDao = database.habitCompletionLogDao(),
-                )
+                val database = HabitDatabaseProvider.getInstance(appContext)
+                val repository = RoomHabitRepository(database)
                 val habit = repository.getHabitById(habitId) ?: return@launch
                 if (habit.isDeleted || !habit.isReminderEnabled) return@launch
 

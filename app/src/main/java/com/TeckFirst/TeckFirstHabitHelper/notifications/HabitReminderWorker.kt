@@ -3,7 +3,7 @@ package com.TeckFirst.TeckFirstHabitHelper.notifications
 import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
-import com.TeckFirst.TeckFirstHabitHelper.data.HabitDatabase
+import com.TeckFirst.TeckFirstHabitHelper.data.HabitDatabaseProvider
 import com.TeckFirst.TeckFirstHabitHelper.data.RoomHabitRepository
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitScheduler
 import kotlinx.datetime.TimeZone
@@ -11,7 +11,7 @@ import kotlinx.datetime.TimeZone
 /**
  * [CoroutineWorker] triggered by WorkManager when a scheduled habit reminder becomes due.
  *
- * Re-reads the latest habit state from [HabitDatabase] before notifying so deleted, disabled,
+ * Re-reads the latest habit state from [HabitDatabaseProvider] before notifying so deleted, disabled,
  * or already-completed habits never emit stale notifications, then schedules the next cycle.
  */
 class HabitReminderWorker(
@@ -21,11 +21,8 @@ class HabitReminderWorker(
 
     override suspend fun doWork(): Result {
         val habitId = inputData.getString(KEY_HABIT_ID) ?: return Result.success()
-        val database = HabitDatabase.getInstance(applicationContext)
-        val repository = RoomHabitRepository(
-            habitDao = database.habitDao(),
-            completionLogDao = database.habitCompletionLogDao(),
-        )
+        val database = HabitDatabaseProvider.getInstance(applicationContext)
+        val repository = RoomHabitRepository(database)
         val habit = repository.getHabitById(habitId) ?: return Result.success()
         if (habit.isDeleted || !habit.isReminderEnabled) return Result.success()
 

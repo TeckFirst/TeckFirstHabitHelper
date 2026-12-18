@@ -830,4 +830,85 @@ class HabitViewModelTest {
         assertFalse(viewModel.uiState.value.hasOverdueHabits)
         assertTrue(scheduledIds.contains("habit-vitamins"))
     }
+
+    @Test
+    fun settingsBackupExportAndImport_restoresDataReschedulesRemindersAndRejectsMalformedJson() = runTest {
+        val nowMillis = utcMillis(2026, 6, 17, 10, 0)
+        val walk = Habit(
+            id = "habit-export-1",
+            title = "Daily Walk",
+            intervalValue = 1,
+            intervalUnit = IntervalUnit.DAYS,
+            completedCount = 14,
+            updatedAt = nowMillis,
+            isReminderEnabled = true,
+        )
+        val walkLog = HabitCompletionLog(
+            id = "log-export-1",
+            habitId = walk.id,
+            scheduledDueTimestamp = utcMillis(2026, 6, 17, 0, 0),
+            actualActionTimestamp = nowMillis,
+            status = CompletionStatus.COMPLETED_ON_TIME,
+        )
+        val sourceRepo = InMemoryHabitRepository(
+            initialHabits = listOf(walk),
+            initialLogs = listOf(walkLog),
+        )
+        val sourceVm = HabitViewModel(
+            repository = sourceRepo,
+            currentTimeMillisProvider = { nowMillis },
+            timeZoneProvider = { utc },
+        )
+        assertEquals("teckfirst-habits-backup-2026-06-17.json", sourceVm.suggestedBackupFileName())
+        val exportedJson = sourceVm.createBackupJson()
+
+        val staleHabit = Habit(
+            id = "habit-stale",
+            title = "Stale Habit",
+            completedCount = 2,
+            updatedAt = nowMillis,
+            isReminderEnabled = true,
+        )
+        val targetRepo = InMemoryHabitRepository(initialHabits = listOf(staleHabit))
+        val cancelledIds = mutableListOf<String>()
+        val rescheduledBatches = mutableListOf<List<String>>()
+        val fakeScheduler = object : com.TeckFirst.TeckFirstHabitHelper.domain.HabitReminderScheduler {
+            override fun scheduleReminder(habit: Habit) = Unit
+            override fun cancelReminder(habitId: String) {
+                cancelledIds += habitId
+            }
+
+            override suspend fun rescheduleAllReminders(habits: List<Habit>) {
+                rescheduledBatches += habits.map { it.id }
+            }
+        }
+        val targetVm = HabitViewModel(
+            repository = targetRepo,
+            currentTimeMillisProvider = { nowMillis },
+            timeZoneProvider = { utc },
+            reminderScheduler = fakeScheduler,
+        )
+
+        targetVm.openSettings()
+        assertTrue(targetVm.uiState.value.isSettingsOpen)
+
+        // Malformed JSON fails gracefully and leaves existing habits untouched
+        targetVm.importBackupJson("{ malformed")
+        assertTrue(targetVm.uiState.value.backupStatusNotice?.isError == true)
+        assertEquals(listOf("habit-stale"), targetVm.uiState.value.habits.map { it.id })
+
+        // Valid JSON replaces data, cancels removed reminders, reschedules restored active habits
+        targetVm.importBackupJson(exportedJson)
+        assertFalse(targetVm.uiState.value.isBackupInProgress)
+        assertEquals(false, targetVm.uiState.value.backupStatusNotice?.isError)
+        assertEquals(listOf("habit-export-1"), targetVm.uiState.value.habits.map { it.id })
+        assertEquals(14, targetVm.uiState.value.habits.single().completedCount)
+        assertEquals(1, targetRepo.getCompletionLogs("habit-export-1").size)
+        assertTrue("habit-stale" in cancelledIds)
+        assertEquals(listOf("habit-export-1"), rescheduledBatches.last())
+
+        targetVm.closeSettings()
+        assertFalse(targetVm.uiState.value.isSettingsOpen)
+        assertNull(targetVm.uiState.value.backupStatusNotice)
+    }
 }
