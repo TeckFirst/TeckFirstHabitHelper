@@ -6,9 +6,7 @@ plugins {
 
 android {
     namespace = "com.TeckFirst.TeckFirstHabitHelper.core"
-    compileSdk {
-        version = release(37)
-    }
+    compileSdk = 36
 
     defaultConfig {
         minSdk = 26
