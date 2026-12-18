@@ -445,6 +445,93 @@ class HabitDatabaseMigrationTest {
         }
     }
 
+    @Test
+    fun migration5To6_addsTemporaryHabitColumnsAndDefaultsExistingToOngoing() = runTest {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { jdbcConnection ->
+            jdbcConnection.createStatement().use { stmt ->
+                // Exact V5 (V0.7–V0.9.1) Room schema for `habits`
+                stmt.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS `habits` (
+                        `id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `lastCompletedEpochDay` INTEGER,
+                        `completedCount` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `isDeleted` INTEGER NOT NULL,
+                        `intervalValue` INTEGER NOT NULL DEFAULT 1,
+                        `intervalUnit` TEXT NOT NULL DEFAULT 'DAYS',
+                        `lastCompletedTimestamp` INTEGER,
+                        `nextDueTimestamp` INTEGER,
+                        `scheduledDays` TEXT NOT NULL DEFAULT '',
+                        `scheduledTimes` TEXT NOT NULL DEFAULT '',
+                        `isReminderEnabled` INTEGER NOT NULL DEFAULT 0,
+                        `customReminderMessage` TEXT,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                stmt.execute(
+                    """
+                    INSERT INTO habits (
+                        id, title, lastCompletedEpochDay, completedCount, updatedAt, isDeleted,
+                        intervalValue, intervalUnit, lastCompletedTimestamp, nextDueTimestamp,
+                        scheduledDays, scheduledTimes, isReminderEnabled, customReminderMessage
+                    ) VALUES (
+                        'uuid-v091', 'Evening Walk', 20619, 22, 1781520000000, 0,
+                        1, 'DAYS', 1781520000000, 1781568000000, '', '', 1, 'Fresh air time!'
+                    )
+                    """.trimIndent(),
+                )
+            }
+
+            // Execute Room's real MIGRATION_5_6
+            HabitDatabase.MIGRATION_5_6.migrate(JdbcSQLiteConnection(jdbcConnection))
+
+            // Verify new V6 temporary habit columns, nullability, and SQLite defaults
+            val columns = mutableMapOf<String, ColumnSpec>()
+            jdbcConnection.createStatement().use { stmt ->
+                stmt.executeQuery("PRAGMA table_info(habits)").use { rs ->
+                    while (rs.next()) {
+                        columns[rs.getString("name")] = ColumnSpec(
+                            type = rs.getString("type"),
+                            notNull = rs.getInt("notnull") == 1,
+                            defaultValue = rs.getString("dflt_value"),
+                        )
+                    }
+                }
+            }
+            assertEquals(ColumnSpec("TEXT", notNull = true, defaultValue = "'ongoing'"), columns["endType"])
+            assertEquals(ColumnSpec("INTEGER", notNull = false, defaultValue = null), columns["targetSessions"])
+            assertEquals(ColumnSpec("INTEGER", notNull = false, defaultValue = null), columns["endDateEpochDay"])
+            assertEquals(ColumnSpec("INTEGER", notNull = true, defaultValue = "0"), columns["makeUpPendingCount"])
+
+            // Verify existing V0.9.1 habit is intact and defaults to ongoing
+            jdbcConnection.createStatement().use { stmt ->
+                stmt.executeQuery(
+                    """
+                    SELECT id, title, completedCount, isReminderEnabled, customReminderMessage,
+                           endType, targetSessions, endDateEpochDay, makeUpPendingCount
+                    FROM habits
+                    WHERE id = 'uuid-v091'
+                    """.trimIndent(),
+                ).use { rs ->
+                    assertTrue(rs.next())
+                    assertEquals("uuid-v091", rs.getString("id"))
+                    assertEquals("Evening Walk", rs.getString("title"))
+                    assertEquals(22, rs.getInt("completedCount"))
+                    assertEquals(1, rs.getInt("isReminderEnabled"))
+                    assertEquals("Fresh air time!", rs.getString("customReminderMessage"))
+                    assertEquals("ongoing", rs.getString("endType"))
+                    assertNull(rs.getObject("targetSessions"))
+                    assertNull(rs.getObject("endDateEpochDay"))
+                    assertEquals(0, rs.getInt("makeUpPendingCount"))
+                    assertFalse(rs.next())
+                }
+            }
+        }
+    }
+
     private data class ColumnSpec(
         val type: String,
         val notNull: Boolean,

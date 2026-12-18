@@ -80,4 +80,17 @@ class HabitTypeConvertersTest {
         }
         assertEquals(CompletionStatus.COMPLETED_ON_TIME, converters.toCompletionStatus("UNKNOWN_STATUS"))
     }
+
+    @Test
+    fun habitEndType_roundTripsAllValuesAndFallsBackToOngoing() {
+        com.TeckFirst.TeckFirstHabitHelper.domain.HabitEndType.entries.forEach { endType ->
+            val serialized = converters.fromHabitEndType(endType)
+            val deserialized = converters.toHabitEndType(serialized)
+            assertEquals(endType, deserialized)
+        }
+        assertEquals(
+            com.TeckFirst.TeckFirstHabitHelper.domain.HabitEndType.ONGOING,
+            converters.toHabitEndType("UNRECOGNIZED"),
+        )
+    }
 }

@@ -4,6 +4,7 @@ import androidx.room3.ColumnInfo
 import androidx.room3.Entity
 import androidx.room3.PrimaryKey
 import com.TeckFirst.TeckFirstHabitHelper.domain.Habit
+import com.TeckFirst.TeckFirstHabitHelper.domain.HabitEndType
 import com.TeckFirst.TeckFirstHabitHelper.domain.IntervalUnit
 import kotlinx.datetime.DayOfWeek
 import kotlinx.datetime.LocalTime
@@ -11,7 +12,7 @@ import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
 
 /**
- * Room 3 database entity persisted in the `habits` table (schema version 5).
+ * Room 3 database entity persisted in the `habits` table (schema version 6).
  *
  * Kept separate from the domain [Habit] model so Room annotations do not leak into
  * platform-agnostic domain code. `@ColumnInfo(defaultValue = ...)` values must stay
@@ -21,6 +22,10 @@ import kotlin.uuid.Uuid
  * @property isDeleted Soft-delete flag (`0` = active, `1` = deleted) used for Undo and future tombstone sync.
  * @property scheduledDays Comma-delimited weekday names converted via [HabitTypeConverters] (empty for non-prescheduled rows).
  * @property scheduledTimes Comma-delimited `HH:mm` times converted via [HabitTypeConverters] (empty for non-prescheduled rows).
+ * @property endType Duration mode (`ongoing`, `sessions`, or `date`) converted via [HabitTypeConverters].
+ * @property targetSessions Optional session cap when [endType] is [HabitEndType.SESSIONS].
+ * @property endDateEpochDay Optional inclusive local calendar end date (`LocalDate.toEpochDays()`) when [endType] is [HabitEndType.DATE].
+ * @property makeUpPendingCount Count of missed temporary-habit sessions currently eligible for make-up completion.
  */
 @OptIn(ExperimentalUuidApi::class)
 @Entity(tableName = "habits")
@@ -48,6 +53,13 @@ data class HabitEntity(
     @ColumnInfo(defaultValue = "0")
     val isReminderEnabled: Boolean = false,
     val customReminderMessage: String? = null,
+    // Defaults match MIGRATION_5_6 so pre-V98 habits remain ongoing with no pending make-ups.
+    @ColumnInfo(defaultValue = "ongoing")
+    val endType: HabitEndType = HabitEndType.ONGOING,
+    val targetSessions: Int? = null,
+    val endDateEpochDay: Long? = null,
+    @ColumnInfo(defaultValue = "0")
+    val makeUpPendingCount: Int = 0,
 )
 
 /** Maps this Room [HabitEntity] row into the pure domain [Habit] model. */
@@ -66,6 +78,10 @@ fun HabitEntity.toDomain(): Habit = Habit(
     isDeleted = isDeleted,
     isReminderEnabled = isReminderEnabled,
     customReminderMessage = customReminderMessage,
+    endType = endType,
+    targetSessions = targetSessions,
+    endDateEpochDay = endDateEpochDay,
+    makeUpPendingCount = makeUpPendingCount,
 )
 
 /** Maps a pure domain [Habit] model into a Room [HabitEntity] row for persistence. */
@@ -84,4 +100,8 @@ fun Habit.toEntity(): HabitEntity = HabitEntity(
     scheduledTimes = scheduledTimes,
     isReminderEnabled = isReminderEnabled,
     customReminderMessage = customReminderMessage,
+    endType = endType,
+    targetSessions = targetSessions,
+    endDateEpochDay = endDateEpochDay,
+    makeUpPendingCount = makeUpPendingCount,
 )

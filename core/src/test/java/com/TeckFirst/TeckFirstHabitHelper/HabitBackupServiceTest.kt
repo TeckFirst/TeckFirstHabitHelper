@@ -13,6 +13,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.datetime.DayOfWeek
 import kotlinx.datetime.LocalTime
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -377,5 +378,86 @@ class HabitBackupServiceTest {
         val legacyResult = targetService.importBackupJson(legacyV09Json)
         assertTrue(legacyResult is BackupImportResult.Success)
         assertEquals(ThemeMode.SYSTEM, targetThemeRepo.themeMode.value)
+    }
+
+    @Test
+    fun exportAndImportTemporaryHabits_roundTripsFieldsAndDefaultsLegacyBackupsToOngoing() = runTest {
+        val dec31EpochDay = kotlinx.datetime.LocalDate(2026, 12, 31).toEpochDays()
+        val sessionHabit = Habit(
+            id = "temp-sessions-backup",
+            title = "7-Week Therapy",
+            intervalValue = 1,
+            intervalUnit = IntervalUnit.PRESCHEDULED,
+            scheduledDays = setOf(DayOfWeek.THURSDAY),
+            scheduledTimes = listOf(LocalTime(18, 0)),
+            completedCount = 3,
+            updatedAt = 70_000L,
+            endType = com.TeckFirst.TeckFirstHabitHelper.domain.HabitEndType.SESSIONS,
+            targetSessions = 7,
+            makeUpPendingCount = 1,
+        )
+        val dateHabit = Habit(
+            id = "temp-date-backup",
+            title = "December Mobility",
+            intervalValue = 1,
+            intervalUnit = IntervalUnit.DAYS,
+            completedCount = 5,
+            updatedAt = 71_000L,
+            endType = com.TeckFirst.TeckFirstHabitHelper.domain.HabitEndType.DATE,
+            endDateEpochDay = dec31EpochDay,
+        )
+        val sourceRepo = InMemoryHabitRepository(initialHabits = listOf(sessionHabit, dateHabit))
+        val sourceService = HabitBackupService(
+            repository = sourceRepo,
+            clockMillisProvider = { 80_000L },
+        )
+
+        val exportedJson = sourceService.exportBackupJson()
+        assertTrue(exportedJson.contains("\"endType\": \"sessions\""))
+        assertTrue(exportedJson.contains("\"targetSessions\": 7"))
+        assertTrue(exportedJson.contains("\"makeUpPendingCount\": 1"))
+        assertTrue(exportedJson.contains("\"endType\": \"date\""))
+        assertTrue(exportedJson.contains("\"endDateEpochDay\": $dec31EpochDay"))
+
+        // Round-trip import preserves all temporary habit metadata losslessly
+        val targetRepo = InMemoryHabitRepository()
+        val targetService = HabitBackupService(repository = targetRepo)
+        val importResult = targetService.importBackupJson(exportedJson)
+        assertTrue(importResult is BackupImportResult.Success)
+
+        val restoredById = targetRepo.getAllHabitsIncludingDeleted().associateBy { it.id }
+        assertEquals(sessionHabit, restoredById["temp-sessions-backup"])
+        assertEquals(dateHabit, restoredById["temp-date-backup"])
+
+        // Legacy V0.9.1 backup with no temporary habit fields defaults cleanly to ONGOING
+        val legacyJson = """
+            {
+              "schemaVersion": 1,
+              "exportedAt": 55000,
+              "themeMode": "dark",
+              "habits": [
+                {
+                  "id": "legacy-ongoing-1",
+                  "title": "Daily Walk",
+                  "intervalValue": 1,
+                  "intervalUnit": "DAYS",
+                  "scheduledDays": [],
+                  "scheduledTimes": [],
+                  "completedCount": 10,
+                  "updatedAt": 55000,
+                  "isDeleted": false,
+                  "isReminderEnabled": false
+                }
+              ],
+              "completionLogs": []
+            }
+        """.trimIndent()
+        val legacyImport = targetService.importBackupJson(legacyJson)
+        assertTrue(legacyImport is BackupImportResult.Success)
+        val legacyHabit = targetRepo.getAllHabitsIncludingDeleted().single()
+        assertEquals(com.TeckFirst.TeckFirstHabitHelper.domain.HabitEndType.ONGOING, legacyHabit.endType)
+        assertNull(legacyHabit.targetSessions)
+        assertNull(legacyHabit.endDateEpochDay)
+        assertEquals(0, legacyHabit.makeUpPendingCount)
     }
 }

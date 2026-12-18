@@ -28,12 +28,17 @@ class HabitReminderWorker(
 
         val nowMillis = System.currentTimeMillis()
         val timeZone = TimeZone.currentSystemDefault()
+        val scheduler = AndroidHabitReminderScheduler(applicationContext)
+        if (HabitScheduler.isTemporaryHabitFinished(habit, nowMillis, timeZone)) {
+            scheduler.cancelReminder(habit.id)
+            return Result.success()
+        }
         if (!HabitScheduler.isCompletedForCurrentCycle(habit, nowMillis, timeZone)) {
             HabitNotificationPublisher.showHabitReminder(applicationContext, habit)
         }
 
         // Advance planning anchor by 60 seconds so slightly early OS execution never double-fires the same slot.
-        AndroidHabitReminderScheduler(applicationContext).scheduleReminderFrom(
+        scheduler.scheduleReminderFrom(
             habit = habit,
             referenceNowMillis = nowMillis + RESCHEDULE_BUFFER_MILLIS,
         )

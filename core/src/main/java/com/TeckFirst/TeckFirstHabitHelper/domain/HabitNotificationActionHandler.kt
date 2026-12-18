@@ -37,6 +37,10 @@ class HabitNotificationActionHandler(
 
         val nowMillis = currentTimeMillisProvider()
         val timeZone = timeZoneProvider()
+        if (HabitScheduler.isTemporaryHabitFinished(existing, nowMillis, timeZone)) {
+            reminderScheduler.cancelReminder(habitId)
+            return null
+        }
         val scheduledDue = HabitScheduler.resolveEffectiveNextDueTimestamp(existing, timeZone)
         val status = HabitScheduler.determineCompletionStatus(
             scheduledDueTimestamp = scheduledDue,
@@ -70,7 +74,8 @@ class HabitNotificationActionHandler(
         // Persist parent habit first so the HabitCompletionLog foreign key is guaranteed valid.
         repository.upsertHabit(updatedHabit)
         repository.insertCompletionLog(completionLog)
-        if (updatedHabit.isReminderEnabled) {
+        val isNowFinished = HabitScheduler.isTemporaryHabitFinished(updatedHabit, nowMillis, timeZone)
+        if (updatedHabit.isReminderEnabled && !isNowFinished) {
             reminderScheduler.scheduleReminder(updatedHabit)
         } else {
             reminderScheduler.cancelReminder(updatedHabit.id)

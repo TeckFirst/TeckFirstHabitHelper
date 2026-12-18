@@ -34,6 +34,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -60,6 +61,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.TeckFirst.TeckFirstHabitHelper.domain.CompletionStatus
+import com.TeckFirst.TeckFirstHabitHelper.domain.HabitEndType
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitScheduler
 import com.TeckFirst.TeckFirstHabitHelper.domain.IntervalUnit
 import kotlinx.datetime.DateTimeUnit
@@ -85,6 +87,9 @@ fun HabitDetailScreen(
     onNavigateBack: () -> Unit,
     onEditHabit: () -> Unit,
     onOpenBounceBack: () -> Unit,
+    onChooseMakeUp: () -> Unit,
+    onExtendDeadline: () -> Unit,
+    onLogMakeUpSession: () -> Unit,
     onUndoLatestCompletion: () -> Unit,
     onOpenRetroactiveLogDialog: () -> Unit,
     onRetroactiveDateChange: (LocalDate) -> Unit,
@@ -146,6 +151,9 @@ fun HabitDetailScreen(
                     habit = detailState.habit,
                     canUndoLatestCompletion = detailState.canUndoLatestCompletion,
                     onOpenBounceBack = onOpenBounceBack,
+                    onChooseMakeUp = onChooseMakeUp,
+                    onExtendDeadline = onExtendDeadline,
+                    onLogMakeUpSession = onLogMakeUpSession,
                     onOpenRetroactiveLogDialog = onOpenRetroactiveLogDialog,
                     onUndoLatestCompletion = onUndoLatestCompletion,
                 )
@@ -202,6 +210,9 @@ fun HabitDetailOverviewCard(
     habit: HabitItemUiState,
     canUndoLatestCompletion: Boolean,
     onOpenBounceBack: () -> Unit,
+    onChooseMakeUp: () -> Unit,
+    onExtendDeadline: () -> Unit,
+    onLogMakeUpSession: () -> Unit,
     onOpenRetroactiveLogDialog: () -> Unit,
     onUndoLatestCompletion: () -> Unit,
     modifier: Modifier = Modifier,
@@ -225,7 +236,7 @@ fun HabitDetailOverviewCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Lifetime Completions",
+                        text = if (habit.isTemporary) "Temporary Habit Progress" else "Lifetime Completions",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                     )
@@ -235,10 +246,19 @@ fun HabitDetailOverviewCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                     )
+                    if (!habit.temporaryProgressLabel.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = habit.temporaryProgressLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                    }
                     Spacer(modifier = Modifier.height(8.dp))
-                    Row(
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         StatusBadge(
                             text = if (habit.isOverdue && habit.overdueSummary.isNotBlank()) {
@@ -248,7 +268,17 @@ fun HabitDetailOverviewCard(
                             },
                             isDueNow = habit.isOverdue || habit.dueStatusBadge == "Due now",
                         )
-                        if (habit.isReminderEnabled) {
+                        if (habit.canLogMakeUp) {
+                            StatusBadge(
+                                text = if (habit.makeUpPendingCount == 1) {
+                                    "Make-up ready"
+                                } else {
+                                    "${habit.makeUpPendingCount} make-ups ready"
+                                },
+                                isDueNow = true,
+                            )
+                        }
+                        if (habit.isReminderEnabled && !habit.isTemporaryFinished) {
                             StatusBadge(
                                 text = "Reminder on",
                                 isDueNow = false,
@@ -261,6 +291,13 @@ fun HabitDetailOverviewCard(
                     style = MaterialTheme.typography.displayMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+            }
+
+            habit.sessionProgressFraction?.let { fraction ->
+                LinearProgressIndicator(
+                    progress = { fraction },
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
 
@@ -281,21 +318,83 @@ fun HabitDetailOverviewCard(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = habit.recoveryMessage,
+                            text = if (habit.isTemporary) {
+                                "Missed a session? No guilt — make it up on another day or push your deadline out by 1 interval."
+                            } else {
+                                habit.recoveryMessage
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onTertiaryContainer,
                         )
-                        Button(
-                            onClick = onOpenBounceBack,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .semantics {
-                                    contentDescription = "Get back on track for ${habit.title}"
-                                },
-                        ) {
-                            Text("Get Back on Track")
+                        if (habit.isTemporary) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Button(
+                                    onClick = onChooseMakeUp,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("Make It Up")
+                                }
+                                OutlinedButton(
+                                    onClick = onExtendDeadline,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("Extend Deadline")
+                                }
+                            }
+                        } else {
+                            Button(
+                                onClick = onOpenBounceBack,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .semantics {
+                                        contentDescription = "Get back on track for ${habit.title}"
+                                    },
+                            ) {
+                                Text("Get Back on Track")
+                            }
                         }
                     }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = habit.canLogMakeUp,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "You have a make-up session ready — log it anytime before this habit ends.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                        Button(
+                            onClick = onLogMakeUpSession,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Log Make-Up Session")
+                        }
+                    }
+                }
+            }
+
+            if (habit.isTemporaryFinished && habit.endType == HabitEndType.DATE) {
+                OutlinedButton(
+                    onClick = onExtendDeadline,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Extend Deadline (+1 Interval)")
                 }
             }
 
@@ -802,6 +901,9 @@ private fun HabitDetailScreenPopulatedPreview() {
             onNavigateBack = {},
             onEditHabit = {},
             onOpenBounceBack = {},
+            onChooseMakeUp = {},
+            onExtendDeadline = {},
+            onLogMakeUpSession = {},
             onUndoLatestCompletion = {},
             onOpenRetroactiveLogDialog = {},
             onRetroactiveDateChange = {},
