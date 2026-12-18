@@ -741,4 +741,93 @@ class HabitViewModelTest {
         viewModel.deleteHabit(created.id)
         assertEquals(2, cancelledIds.count { it == created.id })
     }
+
+    @Test
+    fun bounceBackRecovery_resetForwardAndCompleteNow_updateStateLogsAndRemindersViaViewModel() = runTest {
+        // Daily habit missed Monday June 15; user opens app on Wednesday June 17 at 10:00 AM
+        val nowMillis = utcMillis(2026, 6, 17, 10, 0)
+        val missedDue = LocalDate(2026, 6, 15).atStartOfDayIn(utc).toEpochMilliseconds()
+        val overdueWalk = Habit(
+            id = "habit-walk",
+            title = "Daily Walk",
+            intervalValue = 1,
+            intervalUnit = IntervalUnit.DAYS,
+            lastCompletedEpochDay = LocalDate(2026, 6, 14).toEpochDays(),
+            lastCompletedTimestamp = utcMillis(2026, 6, 14, 9, 0),
+            nextDueTimestamp = missedDue,
+            completedCount = 10,
+            updatedAt = utcMillis(2026, 6, 14, 9, 0),
+            isReminderEnabled = true,
+        )
+        val overdueVitamins = Habit(
+            id = "habit-vitamins",
+            title = "Morning Vitamins",
+            intervalUnit = IntervalUnit.PRESCHEDULED,
+            scheduledDays = setOf(
+                kotlinx.datetime.DayOfWeek.MONDAY,
+                kotlinx.datetime.DayOfWeek.WEDNESDAY,
+                kotlinx.datetime.DayOfWeek.FRIDAY,
+            ),
+            scheduledTimes = listOf(kotlinx.datetime.LocalTime(8, 0), kotlinx.datetime.LocalTime(18, 0)),
+            nextDueTimestamp = utcMillis(2026, 6, 17, 8, 0),
+            completedCount = 6,
+            updatedAt = utcMillis(2026, 6, 15, 18, 0),
+            isReminderEnabled = true,
+        )
+
+        val repository = InMemoryHabitRepository(initialHabits = listOf(overdueWalk, overdueVitamins))
+        val scheduledIds = mutableListOf<String>()
+        val fakeScheduler = object : com.TeckFirst.TeckFirstHabitHelper.domain.HabitReminderScheduler {
+            override fun scheduleReminder(habit: Habit) {
+                scheduledIds += habit.id
+            }
+
+            override fun cancelReminder(habitId: String) = Unit
+            override suspend fun rescheduleAllReminders(habits: List<Habit>) = Unit
+        }
+        val viewModel = HabitViewModel(
+            repository = repository,
+            currentTimeMillisProvider = { nowMillis },
+            timeZoneProvider = { utc },
+            reminderScheduler = fakeScheduler,
+        )
+
+        // Both habits are detected as overdue with zero loss to completedCount
+        assertTrue(viewModel.uiState.value.hasOverdueHabits)
+        val walkUiBefore = viewModel.uiState.value.habits.first { it.id == "habit-walk" }
+        assertTrue(walkUiBefore.isOverdue)
+        assertEquals(10, walkUiBefore.completedCount)
+        assertTrue(walkUiBefore.recoveryMessage.isNotBlank())
+
+        // 1. Open Bounce-Back dialog for Daily Walk and choose RESET_FORWARD (guilt-free fresh start)
+        viewModel.openBounceBackDialog("habit-walk")
+        assertNotNull(viewModel.uiState.value.bounceBackDialog)
+        viewModel.recoverHabit("habit-walk", com.TeckFirst.TeckFirstHabitHelper.domain.BounceBackMode.RESET_FORWARD)
+
+        assertNull(viewModel.uiState.value.bounceBackDialog)
+        val walkUiAfter = viewModel.uiState.value.habits.first { it.id == "habit-walk" }
+        assertFalse(walkUiAfter.isOverdue)
+        assertFalse(walkUiAfter.isCompletedToday)
+        assertEquals(10, walkUiAfter.completedCount)
+        assertEquals(LocalDate(2026, 6, 18).atStartOfDayIn(utc).toEpochMilliseconds(), walkUiAfter.nextDueTimestamp)
+        val walkLogs = repository.getCompletionLogs("habit-walk")
+        assertEquals(1, walkLogs.size)
+        assertEquals(CompletionStatus.MISSED, walkLogs.single().status)
+        assertEquals(missedDue, walkLogs.single().scheduledDueTimestamp)
+        assertTrue(scheduledIds.contains("habit-walk"))
+
+        // 2. Recover Morning Vitamins via COMPLETE_NOW -> logs COMPLETED_LATE, increments count, advances to 6:00 PM
+        viewModel.recoverHabit("habit-vitamins", com.TeckFirst.TeckFirstHabitHelper.domain.BounceBackMode.COMPLETE_NOW)
+
+        val vitaminsUiAfter = viewModel.uiState.value.habits.first { it.id == "habit-vitamins" }
+        assertFalse(vitaminsUiAfter.isOverdue)
+        assertTrue(vitaminsUiAfter.isCompletedToday)
+        assertEquals(7, vitaminsUiAfter.completedCount)
+        assertEquals(utcMillis(2026, 6, 17, 18, 0), vitaminsUiAfter.nextDueTimestamp)
+        val vitaminLogs = repository.getCompletionLogs("habit-vitamins")
+        assertEquals(1, vitaminLogs.size)
+        assertEquals(CompletionStatus.COMPLETED_LATE, vitaminLogs.single().status)
+        assertFalse(viewModel.uiState.value.hasOverdueHabits)
+        assertTrue(scheduledIds.contains("habit-vitamins"))
+    }
 }

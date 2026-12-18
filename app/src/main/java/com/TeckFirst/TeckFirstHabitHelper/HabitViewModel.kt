@@ -3,9 +3,11 @@ package com.TeckFirst.TeckFirstHabitHelper
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.TeckFirst.TeckFirstHabitHelper.domain.BounceBackMode
 import com.TeckFirst.TeckFirstHabitHelper.domain.CompletionStatus
 import com.TeckFirst.TeckFirstHabitHelper.domain.Habit
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitCompletionLog
+import com.TeckFirst.TeckFirstHabitHelper.domain.HabitRecoveryEngine
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitReminderScheduler
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitRepository
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitScheduler
@@ -792,6 +794,104 @@ class HabitViewModel(
     }
 
     /**
+     * Opens the supportive "Get Back on Track" dialog for an overdue habit so the user can
+     * either complete it right now or reset cleanly forward guilt-free.
+     */
+    fun openBounceBackDialog(habitId: String) {
+        val habit = activeHabitsById[habitId] ?: return
+        val nowMillis = currentTimeMillisProvider()
+        val timeZone = timeZoneProvider()
+        val assessment = HabitRecoveryEngine.assessOverdue(habit, nowMillis, timeZone)
+        val encouragement = assessment.encouragementMessage.ifBlank {
+            HabitRecoveryEngine.resolveEncouragementMessage(habit)
+        }
+        _uiState.update { current ->
+            current.copy(
+                bounceBackDialog = BounceBackDialogState(
+                    habitId = habit.id,
+                    habitTitle = habit.title,
+                    completedCount = habit.completedCount,
+                    overdueSummary = assessment.overdueSummary.ifBlank { "Past due" },
+                    encouragementMessage = encouragement,
+                ),
+            )
+        }
+    }
+
+    /** Closes the "Get Back on Track" recovery dialog without modifying the habit. */
+    fun dismissBounceBackDialog() {
+        _uiState.update { current ->
+            current.copy(bounceBackDialog = null)
+        }
+    }
+
+    /** Clears the transient bounce-back confirmation message after the snackbar finishes. */
+    fun dismissRecoveryNotice() {
+        _uiState.update { current ->
+            current.copy(pendingRecoveryMessage = null)
+        }
+    }
+
+    /**
+     * Executes a bounce-back recovery action for [habitId] under [mode]:
+     * - [BounceBackMode.RESET_FORWARD]: records at most one `MISSED` log for the overdue window,
+     *   preserves `completedCount`, and advances `nextDueTimestamp` cleanly from `now`.
+     * - [BounceBackMode.COMPLETE_NOW]: records `COMPLETED_LATE`, increments `completedCount`,
+     *   and schedules the next future due window.
+     */
+    fun recoverHabit(
+        habitId: String,
+        mode: BounceBackMode,
+    ) {
+        val initialHabit = activeHabitsById[habitId] ?: return
+        val nowMillis = currentTimeMillisProvider()
+        val timeZone = timeZoneProvider()
+
+        _uiState.update { current ->
+            if (current.bounceBackDialog?.habitId == habitId) {
+                current.copy(bounceBackDialog = null)
+            } else {
+                current
+            }
+        }
+
+        viewModelScope.launch {
+            persistMutex.withLock {
+                val currentHabit = activeHabitsById[habitId] ?: initialHabit
+                val persistedLogs = repository.getCompletionLogs(habitId)
+                val result = HabitRecoveryEngine.performBounceBack(
+                    habit = currentHabit,
+                    mode = mode,
+                    existingLogs = persistedLogs,
+                    nowMillis = nowMillis,
+                    timeZone = timeZone,
+                    logId = idGenerator(),
+                )
+
+                // Persist parent habit first so the HabitCompletionLog foreign key is guaranteed valid.
+                repository.upsertHabit(result.updatedHabit)
+                result.newLog?.let { log ->
+                    repository.insertCompletionLog(log)
+                }
+
+                val updatedLogs = result.newLog?.let { log ->
+                    sortLogsDesc(persistedLogs + log)
+                } ?: persistedLogs
+
+                activeHabitsById = activeHabitsById + (result.updatedHabit.id to result.updatedHabit)
+                logsByHabitId = logsByHabitId + (habitId to updatedLogs)
+                syncUiStateFromHabits(
+                    habits = activeHabitsById.values.toList(),
+                    nowMillis = nowMillis,
+                    timeZone = timeZone,
+                    pendingRecoveryOverride = result.confirmationMessage,
+                )
+                syncReminderForHabit(result.updatedHabit)
+            }
+        }
+    }
+
+    /**
      * Reverses the latest completion log for [habitId] under [persistMutex] so the log table and
      * parent habit row stay consistent even across rapid taps or app restarts.
      */
@@ -867,10 +967,20 @@ class HabitViewModel(
         timeZone: TimeZone = timeZoneProvider(),
         pendingUndoOverride: DeletedHabitNotice? = null,
         clearPendingUndo: Boolean = false,
+        pendingRecoveryOverride: String? = null,
     ) {
         val sortedItems = HabitScheduler.sortedForTime(habits, nowMillis, timeZone)
             .map { habit ->
-                val completedForCycle = HabitScheduler.isCompletedForCurrentCycle(habit, nowMillis, timeZone)
+                val latestLog = logsByHabitId[habit.id]?.firstOrNull()
+                val wasResetWithoutCompletion = latestLog?.status == CompletionStatus.MISSED &&
+                    (habit.lastCompletedTimestamp == null || latestLog.actualActionTimestamp >= habit.lastCompletedTimestamp)
+                val completedForCycle = !wasResetWithoutCompletion &&
+                    HabitScheduler.isCompletedForCurrentCycle(habit, nowMillis, timeZone)
+                val overdue = if (completedForCycle) {
+                    com.TeckFirst.TeckFirstHabitHelper.domain.OverdueAssessment(isOverdue = false)
+                } else {
+                    HabitRecoveryEngine.assessOverdue(habit, nowMillis, timeZone)
+                }
                 HabitItemUiState(
                     id = habit.id,
                     title = habit.title,
@@ -891,6 +1001,9 @@ class HabitViewModel(
                     completionMessage = if (completedForCycle) COMPLETION_MESSAGE else "",
                     isReminderEnabled = habit.isReminderEnabled,
                     customReminderMessage = habit.customReminderMessage,
+                    isOverdue = overdue.isOverdue,
+                    overdueSummary = overdue.overdueSummary,
+                    recoveryMessage = overdue.encouragementMessage,
                 )
             }
         val (completed, remaining) = sortedItems.partition { it.isCompletedToday }
@@ -924,17 +1037,27 @@ class HabitViewModel(
             null
         }
 
+        val overdueBanner = if (sortedItems.any { it.isOverdue }) {
+            HabitRecoveryEngine.OVERDUE_BANNER_MESSAGE
+        } else {
+            ""
+        }
+
         _uiState.update { current ->
+            val activeIds = sortedItems.mapTo(mutableSetOf()) { it.id }
             current.copy(
                 habits = sortedItems,
                 remainingToday = remaining,
                 completedToday = completed,
                 selectedHabitDetail = detailState,
+                overdueBannerMessage = overdueBanner,
+                bounceBackDialog = current.bounceBackDialog?.takeIf { it.habitId in activeIds },
                 pendingUndoDelete = when {
                     clearPendingUndo -> null
                     pendingUndoOverride != null -> pendingUndoOverride
                     else -> current.pendingUndoDelete
                 },
+                pendingRecoveryMessage = pendingRecoveryOverride ?: current.pendingRecoveryMessage,
             )
         }
     }

@@ -78,6 +78,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.TeckFirst.TeckFirstHabitHelper.data.HabitDatabase
 import com.TeckFirst.TeckFirstHabitHelper.data.RoomHabitRepository
+import com.TeckFirst.TeckFirstHabitHelper.domain.BounceBackMode
+import com.TeckFirst.TeckFirstHabitHelper.domain.HabitRecoveryEngine
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitScheduler
 import com.TeckFirst.TeckFirstHabitHelper.domain.IntervalUnit
 import com.TeckFirst.TeckFirstHabitHelper.notifications.AndroidHabitReminderScheduler
@@ -213,6 +215,15 @@ fun HabitTrackerRoute(
         }
     }
 
+    LaunchedEffect(uiState.pendingRecoveryMessage) {
+        val message = uiState.pendingRecoveryMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(
+            message = message,
+            duration = SnackbarDuration.Short,
+        )
+        habitViewModel.dismissRecoveryNotice()
+    }
+
     val selectedDetail = uiState.selectedHabitDetail
     BackHandler(enabled = selectedDetail != null) {
         habitViewModel.closeHabitDetail()
@@ -223,6 +234,7 @@ fun HabitTrackerRoute(
             detailState = selectedDetail,
             onNavigateBack = habitViewModel::closeHabitDetail,
             onEditHabit = { habitViewModel.openEditHabitDialog(selectedDetail.habit.id) },
+            onOpenBounceBack = { habitViewModel.openBounceBackDialog(selectedDetail.habit.id) },
             onUndoLatestCompletion = { habitViewModel.undoLatestCompletion(selectedDetail.habit.id) },
             onOpenRetroactiveLogDialog = habitViewModel::openRetroactiveLogDialog,
             onRetroactiveDateChange = habitViewModel::onRetroactiveDateChange,
@@ -255,6 +267,7 @@ fun HabitTrackerRoute(
             snackbarHostState = snackbarHostState,
             onToggleCompleted = habitViewModel::toggleHabitCompleted,
             onOpenHabitDetail = habitViewModel::openHabitDetail,
+            onOpenBounceBack = habitViewModel::openBounceBackDialog,
             onOpenCreateDialog = habitViewModel::openCreateHabitDialog,
             onOpenEditDialog = habitViewModel::openEditHabitDialog,
             onDeleteHabit = habitViewModel::deleteHabit,
@@ -270,6 +283,19 @@ fun HabitTrackerRoute(
             onSaveDialog = habitViewModel::saveHabitFromDialog,
             onDismissDialog = habitViewModel::dismissHabitDialog,
             modifier = modifier,
+        )
+    }
+
+    uiState.bounceBackDialog?.let { recoveryDialog ->
+        BounceBackRecoveryDialog(
+            dialogState = recoveryDialog,
+            onCompleteNow = {
+                habitViewModel.recoverHabit(recoveryDialog.habitId, BounceBackMode.COMPLETE_NOW)
+            },
+            onResetForward = {
+                habitViewModel.recoverHabit(recoveryDialog.habitId, BounceBackMode.RESET_FORWARD)
+            },
+            onDismiss = habitViewModel::dismissBounceBackDialog,
         )
     }
 
@@ -293,8 +319,8 @@ fun HabitTrackerRoute(
  * Stateless Material 3 Habit Tracker screen rendered from [uiState].
  *
  * Displays either [EmptyHabitsState] or a scrollable `LazyColumn` containing
- * [TotalCompletionsCard], a "Due Now" section, a "Completed" section, and the
- * optional [HabitEditorDialog].
+ * [TotalCompletionsCard], an optional [OverdueRecoveryBannerCard], a "Due Now" section,
+ * a "Completed" section, and the optional [HabitEditorDialog].
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -303,6 +329,7 @@ fun HabitTrackerScreen(
     snackbarHostState: SnackbarHostState,
     onToggleCompleted: (String) -> Unit,
     onOpenHabitDetail: (String) -> Unit,
+    onOpenBounceBack: (String) -> Unit,
     onOpenCreateDialog: () -> Unit,
     onOpenEditDialog: (String) -> Unit,
     onDeleteHabit: (String) -> Unit,
@@ -369,6 +396,16 @@ fun HabitTrackerScreen(
                     )
                 }
 
+                if (uiState.hasOverdueHabits && uiState.overdueBannerMessage.isNotBlank()) {
+                    item(key = "overdue_banner") {
+                        OverdueRecoveryBannerCard(
+                            overdueCount = uiState.overdueCount,
+                            message = uiState.overdueBannerMessage,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+
                 if (uiState.remainingToday.isNotEmpty()) {
                     item(key = "remaining_header") {
                         SectionHeader(
@@ -383,6 +420,7 @@ fun HabitTrackerScreen(
                             habit = habit,
                             onToggleCompleted = { onToggleCompleted(habit.id) },
                             onOpenDetail = { onOpenHabitDetail(habit.id) },
+                            onGetBackOnTrack = { onOpenBounceBack(habit.id) },
                             onEditClick = { onOpenEditDialog(habit.id) },
                             onDeleteClick = { onDeleteHabit(habit.id) },
                         )
@@ -403,6 +441,7 @@ fun HabitTrackerScreen(
                             habit = habit,
                             onToggleCompleted = { onToggleCompleted(habit.id) },
                             onOpenDetail = { onOpenHabitDetail(habit.id) },
+                            onGetBackOnTrack = { onOpenBounceBack(habit.id) },
                             onEditClick = { onOpenEditDialog(habit.id) },
                             onDeleteClick = { onDeleteHabit(habit.id) },
                         )
@@ -525,8 +564,51 @@ fun StatusBadge(
 }
 
 /**
+ * Gentle, non-judgmental encouragement banner surfaced at the top of the habit list when
+ * one or more habits are overdue, reassuring the user that cumulative progress is never wiped out.
+ */
+@Composable
+fun OverdueRecoveryBannerCard(
+    overdueCount: Int,
+    message: String,
+    modifier: Modifier = Modifier,
+) {
+    val heading = if (overdueCount == 1) {
+        "1 habit ready for a fresh start"
+    } else {
+        "$overdueCount habits ready for a fresh start"
+    }
+    Card(
+        modifier = modifier,
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = heading,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+            )
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+            )
+        }
+    }
+}
+
+/**
  * Interactive card for a single habit displaying its completion checkbox, cadence/schedule label,
- * lifetime completion count, due-status badge, supportive completion banner, and History/Edit/Delete actions.
+ * lifetime completion count, due-status badge, supportive completion or overdue bounce-back banner,
+ * prominent "Get Back on Track" action when overdue, and History/Edit/Delete actions.
  *
  * Tapping the checkbox toggles completion; tapping the habit details body or "History" navigates
  * into [HabitDetailScreen].
@@ -536,14 +618,15 @@ fun HabitRowCard(
     habit: HabitItemUiState,
     onToggleCompleted: () -> Unit,
     onOpenDetail: () -> Unit,
+    onGetBackOnTrack: () -> Unit,
     onEditClick: () -> Unit,
     onDeleteClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val containerColor = if (habit.isCompletedToday) {
-        MaterialTheme.colorScheme.surfaceContainerHighest
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerLow
+    val containerColor = when {
+        habit.isCompletedToday -> MaterialTheme.colorScheme.surfaceContainerHighest
+        habit.isOverdue -> MaterialTheme.colorScheme.surfaceContainerHigh
+        else -> MaterialTheme.colorScheme.surfaceContainerLow
     }
 
     Card(
@@ -585,14 +668,44 @@ fun HabitRowCard(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         StatusBadge(
-                            text = habit.dueStatusBadge,
-                            isDueNow = habit.dueStatusBadge == "Due now",
+                            text = if (habit.isOverdue && habit.overdueSummary.isNotBlank()) {
+                                habit.overdueSummary
+                            } else {
+                                habit.dueStatusBadge
+                            },
+                            isDueNow = habit.isOverdue || habit.dueStatusBadge == "Due now",
                         )
                         if (habit.isReminderEnabled) {
                             StatusBadge(
                                 text = "Reminder on",
                                 isDueNow = false,
                             )
+                        }
+                    }
+                }
+            }
+            if (habit.isOverdue && habit.recoveryMessage.isNotBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, top = 10.dp, end = 12.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = habit.recoveryMessage,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        )
+                        Button(
+                            onClick = onGetBackOnTrack,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Get Back on Track")
                         }
                     }
                 }
@@ -967,6 +1080,60 @@ fun HabitEditorDialog(
 }
 
 /**
+ * Supportive modal dialog offering two guilt-free recovery options for an overdue habit:
+ * completing it right now (`COMPLETED_LATE`) or resetting forward cleanly (`MISSED` + next window)
+ * while keeping cumulative completions completely intact.
+ */
+@Composable
+fun BounceBackRecoveryDialog(
+    dialogState: BounceBackDialogState,
+    onCompleteNow: () -> Unit,
+    onResetForward: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Get Back on Track") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "${dialogState.habitTitle} • ${dialogState.overdueSummary}",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = dialogState.encouragementMessage,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    text = "Your ${dialogState.completedCount} total completions are safe — nothing resets to zero.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Button(
+                    onClick = onCompleteNow,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Complete Now")
+                }
+                OutlinedButton(
+                    onClick = onResetForward,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Reset Forward (Fresh Start)")
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    )
+}
+
+/**
  * Explanatory rationale dialog displayed before invoking the Android 13+ `POST_NOTIFICATIONS`
  * system permission dialog so users understand how reminders work.
  */
@@ -1007,7 +1174,7 @@ private fun DayOfWeek.shortChipLabel(): String = when (this) {
     DayOfWeek.SUNDAY -> "Sun"
 }
 
-@Preview(showBackground = true, name = "Prescheduled & Interval Tracker - Populated")
+@Preview(showBackground = true, name = "Prescheduled & Interval Tracker - Populated with Bounce-Back")
 @Composable
 private fun HabitTrackerScreenPopulatedPreview() {
     val dueNow = listOf(
@@ -1021,6 +1188,9 @@ private fun HabitTrackerScreenPopulatedPreview() {
             intervalLabel = "Daily",
             dueStatusBadge = "Due now",
             isReminderEnabled = true,
+            isOverdue = true,
+            overdueSummary = "2 days past due",
+            recoveryMessage = HabitRecoveryEngine.OVERDUE_BANNER_MESSAGE,
         ),
         HabitItemUiState(
             id = "2",
@@ -1055,10 +1225,12 @@ private fun HabitTrackerScreenPopulatedPreview() {
                 habits = dueNow + completed,
                 remainingToday = dueNow,
                 completedToday = completed,
+                overdueBannerMessage = HabitRecoveryEngine.OVERDUE_BANNER_MESSAGE,
             ),
             snackbarHostState = remember { SnackbarHostState() },
             onToggleCompleted = {},
             onOpenHabitDetail = {},
+            onOpenBounceBack = {},
             onOpenCreateDialog = {},
             onOpenEditDialog = {},
             onDeleteHabit = {},
@@ -1073,6 +1245,25 @@ private fun HabitTrackerScreenPopulatedPreview() {
             onDialogReminderMessageChange = {},
             onSaveDialog = {},
             onDismissDialog = {},
+        )
+    }
+}
+
+@Preview(showBackground = true, name = "Bounce-Back Recovery Dialog")
+@Composable
+private fun BounceBackRecoveryDialogPreview() {
+    MaterialTheme {
+        BounceBackRecoveryDialog(
+            dialogState = BounceBackDialogState(
+                habitId = "1",
+                habitTitle = "Daily Walk",
+                completedCount = 12,
+                overdueSummary = "2 days past due",
+                encouragementMessage = HabitRecoveryEngine.OVERDUE_BANNER_MESSAGE,
+            ),
+            onCompleteNow = {},
+            onResetForward = {},
+            onDismiss = {},
         )
     }
 }

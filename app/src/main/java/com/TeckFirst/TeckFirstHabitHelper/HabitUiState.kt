@@ -28,6 +28,9 @@ data class HabitItemUiState(
     val completionMessage: String = "",
     val isReminderEnabled: Boolean = false,
     val customReminderMessage: String? = null,
+    val isOverdue: Boolean = false,
+    val overdueSummary: String = "",
+    val recoveryMessage: String = "",
 )
 
 /**
@@ -108,13 +111,27 @@ data class DeletedHabitNotice(
 )
 
 /**
+ * Immutable modal state for the "Get Back on Track" bounce-back recovery dialog on an overdue habit.
+ */
+data class BounceBackDialogState(
+    val habitId: String,
+    val habitTitle: String,
+    val completedCount: Int,
+    val overdueSummary: String,
+    val encouragementMessage: String,
+)
+
+/**
  * Single source of truth for the Habit Tracker screen under Unidirectional Data Flow (UDF).
  *
  * @property habits All active habits sorted with due/upcoming items first, then completed items.
  * @property remainingToday Subset of [habits] not yet completed for the active cycle.
  * @property completedToday Subset of [habits] already completed for the active cycle.
  * @property editorDialog Non-null while the Create/Edit dialog is open.
+ * @property bounceBackDialog Non-null while the "Get Back on Track" recovery dialog is open.
  * @property pendingUndoDelete Non-null while an Undo snackbar should be displayed after soft-deletion.
+ * @property pendingRecoveryMessage Non-null while a supportive bounce-back confirmation snackbar should be shown.
+ * @property overdueBannerMessage Non-blank encouragement banner copy when one or more habits are overdue.
  * @property selectedHabitDetail Non-null when the user has navigated into a habit's detail & history view.
  */
 data class HabitUiState(
@@ -122,7 +139,10 @@ data class HabitUiState(
     val remainingToday: List<HabitItemUiState> = emptyList(),
     val completedToday: List<HabitItemUiState> = emptyList(),
     val editorDialog: HabitEditorDialogState? = null,
+    val bounceBackDialog: BounceBackDialogState? = null,
     val pendingUndoDelete: DeletedHabitNotice? = null,
+    val pendingRecoveryMessage: String? = null,
+    val overdueBannerMessage: String = "",
     val selectedHabitDetail: HabitDetailUiState? = null,
 ) {
     /** `true` when there are no active habits to display, triggering the empty onboarding state. */
@@ -130,4 +150,10 @@ data class HabitUiState(
 
     /** Aggregate lifetime completions across all currently active habits. */
     val totalCompletions: Int get() = habits.sumOf { it.completedCount }
+
+    /** `true` when at least one active habit is currently overdue and eligible for bounce-back recovery. */
+    val hasOverdueHabits: Boolean get() = habits.any { it.isOverdue }
+
+    /** Number of active habits currently overdue. */
+    val overdueCount: Int get() = habits.count { it.isOverdue }
 }

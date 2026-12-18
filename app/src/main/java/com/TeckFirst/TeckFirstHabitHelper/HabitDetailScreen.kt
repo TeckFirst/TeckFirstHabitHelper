@@ -75,6 +75,7 @@ fun HabitDetailScreen(
     detailState: HabitDetailUiState,
     onNavigateBack: () -> Unit,
     onEditHabit: () -> Unit,
+    onOpenBounceBack: () -> Unit,
     onUndoLatestCompletion: () -> Unit,
     onOpenRetroactiveLogDialog: () -> Unit,
     onRetroactiveDateChange: (LocalDate) -> Unit,
@@ -130,6 +131,7 @@ fun HabitDetailScreen(
                 HabitDetailOverviewCard(
                     habit = detailState.habit,
                     canUndoLatestCompletion = detailState.canUndoLatestCompletion,
+                    onOpenBounceBack = onOpenBounceBack,
                     onOpenRetroactiveLogDialog = onOpenRetroactiveLogDialog,
                     onUndoLatestCompletion = onUndoLatestCompletion,
                 )
@@ -185,6 +187,7 @@ fun HabitDetailScreen(
 fun HabitDetailOverviewCard(
     habit: HabitItemUiState,
     canUndoLatestCompletion: Boolean,
+    onOpenBounceBack: () -> Unit,
     onOpenRetroactiveLogDialog: () -> Unit,
     onUndoLatestCompletion: () -> Unit,
     modifier: Modifier = Modifier,
@@ -224,8 +227,12 @@ fun HabitDetailOverviewCard(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         StatusBadge(
-                            text = habit.dueStatusBadge,
-                            isDueNow = habit.dueStatusBadge == "Due now",
+                            text = if (habit.isOverdue && habit.overdueSummary.isNotBlank()) {
+                                habit.overdueSummary
+                            } else {
+                                habit.dueStatusBadge
+                            },
+                            isDueNow = habit.isOverdue || habit.dueStatusBadge == "Due now",
                         )
                         if (habit.isReminderEnabled) {
                             StatusBadge(
@@ -241,6 +248,31 @@ fun HabitDetailOverviewCard(
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                 )
+            }
+
+            if (habit.isOverdue && habit.recoveryMessage.isNotBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = habit.recoveryMessage,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        )
+                        Button(
+                            onClick = onOpenBounceBack,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Get Back on Track")
+                        }
+                    }
+                }
             }
 
             Row(
@@ -737,6 +769,7 @@ private fun HabitDetailScreenPopulatedPreview() {
             ),
             onNavigateBack = {},
             onEditHabit = {},
+            onOpenBounceBack = {},
             onUndoLatestCompletion = {},
             onOpenRetroactiveLogDialog = {},
             onRetroactiveDateChange = {},
