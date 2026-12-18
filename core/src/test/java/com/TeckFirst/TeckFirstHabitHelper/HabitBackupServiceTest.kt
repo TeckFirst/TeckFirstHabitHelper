@@ -6,7 +6,9 @@ import com.TeckFirst.TeckFirstHabitHelper.domain.Habit
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitBackupService
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitCompletionLog
 import com.TeckFirst.TeckFirstHabitHelper.domain.InMemoryHabitRepository
+import com.TeckFirst.TeckFirstHabitHelper.domain.InMemoryThemePreferenceRepository
 import com.TeckFirst.TeckFirstHabitHelper.domain.IntervalUnit
+import com.TeckFirst.TeckFirstHabitHelper.domain.ThemeMode
 import kotlinx.coroutines.test.runTest
 import kotlinx.datetime.DayOfWeek
 import kotlinx.datetime.LocalTime
@@ -312,5 +314,68 @@ class HabitBackupServiceTest {
         // Existing data must remain completely intact after all rejected imports.
         assertEquals(listOf(existingHabit), repository.getAllHabitsIncludingDeleted())
         assertTrue(repository.getAllCompletionLogs().isEmpty())
+    }
+
+    @Test
+    fun exportAndImportThemeMode_roundTripsSelectionAndDefaultsLegacyV09BackupsToSystem() = runTest {
+        val habit = Habit(
+            id = "theme-backup-habit-1",
+            title = "Evening Reading",
+            completedCount = 5,
+            updatedAt = 50_000L,
+        )
+        val sourceRepo = InMemoryHabitRepository(initialHabits = listOf(habit))
+        val sourceThemeRepo = InMemoryThemePreferenceRepository(initialMode = ThemeMode.DARK)
+        val sourceService = HabitBackupService(
+            repository = sourceRepo,
+            clockMillisProvider = { 60_000L },
+            themePreferenceRepository = sourceThemeRepo,
+        )
+
+        val exportedJson = sourceService.exportBackupJson()
+        assertTrue(exportedJson.contains("\"themeMode\": \"dark\""))
+
+        // Importing on a fresh device restores ThemeMode.DARK alongside habits.
+        val targetRepo = InMemoryHabitRepository()
+        val targetThemeRepo = InMemoryThemePreferenceRepository(initialMode = ThemeMode.SYSTEM)
+        val targetService = HabitBackupService(
+            repository = targetRepo,
+            themePreferenceRepository = targetThemeRepo,
+        )
+
+        val result = targetService.importBackupJson(exportedJson)
+        assertTrue(result is BackupImportResult.Success)
+        assertEquals(ThemeMode.DARK, targetThemeRepo.themeMode.value)
+
+        // Malformed JSON must not change the already-saved theme preference.
+        val malformedResult = targetService.importBackupJson("{ not valid json")
+        assertTrue(malformedResult is BackupImportResult.Failure)
+        assertEquals(ThemeMode.DARK, targetThemeRepo.themeMode.value)
+
+        // Importing a legacy V0.9 backup JSON with no `themeMode` field succeeds and defaults to SYSTEM.
+        val legacyV09Json = """
+            {
+              "schemaVersion": 1,
+              "exportedAt": 55000,
+              "habits": [
+                {
+                  "id": "legacy-v09-habit",
+                  "title": "Morning Stretch",
+                  "intervalValue": 1,
+                  "intervalUnit": "DAYS",
+                  "scheduledDays": [],
+                  "scheduledTimes": [],
+                  "completedCount": 3,
+                  "updatedAt": 55000,
+                  "isDeleted": false,
+                  "isReminderEnabled": false
+                }
+              ],
+              "completionLogs": []
+            }
+        """.trimIndent()
+        val legacyResult = targetService.importBackupJson(legacyV09Json)
+        assertTrue(legacyResult is BackupImportResult.Success)
+        assertEquals(ThemeMode.SYSTEM, targetThemeRepo.themeMode.value)
     }
 }

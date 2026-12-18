@@ -3,6 +3,7 @@ package com.TeckFirst.TeckFirstHabitHelper
 import com.TeckFirst.TeckFirstHabitHelper.domain.CompletionStatus
 import com.TeckFirst.TeckFirstHabitHelper.domain.Habit
 import com.TeckFirst.TeckFirstHabitHelper.domain.IntervalUnit
+import com.TeckFirst.TeckFirstHabitHelper.domain.ThemeMode
 import kotlinx.datetime.DayOfWeek
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalTime
@@ -144,6 +145,7 @@ data class BackupStatusNotice(
  * @property isSettingsOpen `true` when the user has navigated to the Settings & local backup screen.
  * @property isBackupInProgress `true` while a JSON backup export or import operation is running.
  * @property backupStatusNotice Non-null feedback banner displayed after a backup export or import finishes.
+ * @property themeMode User-selected appearance mode (`SYSTEM`, `LIGHT`, or `DARK`), defaulting to [ThemeMode.SYSTEM].
  */
 data class HabitUiState(
     val habits: List<HabitItemUiState> = emptyList(),
@@ -158,6 +160,7 @@ data class HabitUiState(
     val isSettingsOpen: Boolean = false,
     val isBackupInProgress: Boolean = false,
     val backupStatusNotice: BackupStatusNotice? = null,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
 ) {
     /** `true` when there are no active habits to display, triggering the empty onboarding state. */
     val isEmpty: Boolean get() = habits.isEmpty()

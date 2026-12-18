@@ -911,4 +911,57 @@ class HabitViewModelTest {
         assertFalse(targetVm.uiState.value.isSettingsOpen)
         assertNull(targetVm.uiState.value.backupStatusNotice)
     }
+
+    @Test
+    fun themeModeSelection_defaultsToSystemPersistsAcrossRestartsAndUpdatesUiState() = runTest {
+        val nowMillis = utcMillis(2026, 6, 17, 10, 0)
+        val themeRepository = com.TeckFirst.TeckFirstHabitHelper.domain.InMemoryThemePreferenceRepository()
+        val firstSessionVm = HabitViewModel(
+            repository = InMemoryHabitRepository(),
+            currentTimeMillisProvider = { nowMillis },
+            timeZoneProvider = { utc },
+            themePreferenceRepository = themeRepository,
+        )
+
+        // First-time launch defaults to System Default.
+        assertEquals(
+            com.TeckFirst.TeckFirstHabitHelper.domain.ThemeMode.SYSTEM,
+            firstSessionVm.uiState.value.themeMode,
+        )
+
+        // Switching to Dark persists in repository and updates uiState.
+        firstSessionVm.setThemeMode(com.TeckFirst.TeckFirstHabitHelper.domain.ThemeMode.DARK)
+        assertEquals(
+            com.TeckFirst.TeckFirstHabitHelper.domain.ThemeMode.DARK,
+            firstSessionVm.uiState.value.themeMode,
+        )
+        assertEquals(
+            com.TeckFirst.TeckFirstHabitHelper.domain.ThemeMode.DARK,
+            themeRepository.themeMode.value,
+        )
+
+        // Recreating the ViewModel against the same persistence layer restores Dark mode.
+        val restartedVm = HabitViewModel(
+            repository = InMemoryHabitRepository(),
+            currentTimeMillisProvider = { nowMillis },
+            timeZoneProvider = { utc },
+            themePreferenceRepository = themeRepository,
+        )
+        assertEquals(
+            com.TeckFirst.TeckFirstHabitHelper.domain.ThemeMode.DARK,
+            restartedVm.uiState.value.themeMode,
+        )
+
+        // Switching to Light and back to System Default updates both state and persistence.
+        restartedVm.setThemeMode(com.TeckFirst.TeckFirstHabitHelper.domain.ThemeMode.LIGHT)
+        assertEquals(
+            com.TeckFirst.TeckFirstHabitHelper.domain.ThemeMode.LIGHT,
+            restartedVm.uiState.value.themeMode,
+        )
+        restartedVm.setThemeMode(com.TeckFirst.TeckFirstHabitHelper.domain.ThemeMode.SYSTEM)
+        assertEquals(
+            com.TeckFirst.TeckFirstHabitHelper.domain.ThemeMode.SYSTEM,
+            restartedVm.uiState.value.themeMode,
+        )
+    }
 }

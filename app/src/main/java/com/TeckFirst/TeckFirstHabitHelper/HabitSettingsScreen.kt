@@ -1,10 +1,12 @@
 package com.TeckFirst.TeckFirstHabitHelper
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -13,6 +15,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material3.AlertDialog
@@ -25,32 +29,41 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.TeckFirst.TeckFirstHabitHelper.domain.ThemeMode
 import com.TeckFirst.TeckFirstHabitHelper.ui.theme.TeckFirstHebitHelperTheme
 
 /**
- * Stateless Material 3 Settings screen offering local-first JSON Backup & Restore via Android's
- * Storage Access Framework (SAF), an offline privacy summary, and app metadata.
+ * Stateless Material 3 Settings screen offering Appearance theme selection (System Default, Light,
+ * Dark), local-first JSON Backup & Restore via Android's Storage Access Framework (SAF),
+ * an offline privacy summary, and app version metadata.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HabitSettingsScreen(
+    themeMode: ThemeMode,
     activeHabitCount: Int,
     totalCompletions: Int,
     isBackupInProgress: Boolean,
     backupStatusNotice: BackupStatusNotice?,
     onNavigateBack: () -> Unit,
+    onSelectThemeMode: (ThemeMode) -> Unit,
     onExportBackupClick: () -> Unit,
     onImportBackupClick: () -> Unit,
     onDismissBackupNotice: () -> Unit,
@@ -82,6 +95,14 @@ fun HabitSettingsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            item(key = "appearance_card") {
+                AppearanceThemeCard(
+                    selectedMode = themeMode,
+                    onSelectMode = onSelectThemeMode,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
             item(key = "local_backup_card") {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -102,7 +123,7 @@ fun HabitSettingsScreen(
                         )
                         Text(
                             text = "Save a complete JSON copy of your habits, schedules, reminder settings, " +
-                                "and completion history directly to your device storage — no cloud account needed.",
+                                "theme preference, and completion history directly to your device storage — no cloud account needed.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -247,10 +268,134 @@ fun HabitSettingsScreen(
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = "Version 0.9 • Flexible intervals, completion logs, and zero-guilt bounce-back recovery.",
+                            text = "Version 0.9.1 • Flexible intervals, completion logs, and zero-guilt bounce-back recovery.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Settings card allowing the user to switch between [ThemeMode.SYSTEM], [ThemeMode.LIGHT],
+ * and [ThemeMode.DARK] with clear tonal highlighting and radio accessibility semantics.
+ */
+@Composable
+fun AppearanceThemeCard(
+    selectedMode: ThemeMode,
+    onSelectMode: (ThemeMode) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Card(
+        modifier = modifier,
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Appearance",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "Choose how TeckFirst Habit Helper adapts to light and dark mode.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .selectableGroup(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ThemeMode.entries.forEach { mode ->
+                    val isSelected = mode == selectedMode
+                    val containerColor by animateColorAsState(
+                        targetValue = if (isSelected) {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainer
+                        },
+                        label = "themeOptionContainerColor",
+                    )
+                    val borderColor by animateColorAsState(
+                        targetValue = if (isSelected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant
+                        },
+                        label = "themeOptionBorderColor",
+                    )
+                    val titleColor = if (isSelected) {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    }
+                    val subtitleColor = if (isSelected) {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+
+                    Surface(
+                        color = containerColor,
+                        shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(
+                            width = if (isSelected) 1.5.dp else 1.dp,
+                            color = borderColor,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.medium)
+                            .selectable(
+                                selected = isSelected,
+                                onClick = { onSelectMode(mode) },
+                                role = Role.RadioButton,
+                            )
+                            .semantics {
+                                contentDescription = "${mode.displayLabel} theme. ${mode.description}"
+                            },
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            RadioButton(
+                                selected = isSelected,
+                                onClick = null,
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = mode.displayLabel,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = titleColor,
+                                )
+                                Text(
+                                    text = mode.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = subtitleColor,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -300,6 +445,7 @@ fun ConfirmBackupImportDialog(
 private fun HabitSettingsScreenLightPreview() {
     TeckFirstHebitHelperTheme(darkTheme = false) {
         HabitSettingsScreen(
+            themeMode = ThemeMode.SYSTEM,
             activeHabitCount = 4,
             totalCompletions = 63,
             isBackupInProgress = false,
@@ -308,6 +454,7 @@ private fun HabitSettingsScreenLightPreview() {
                 isError = false,
             ),
             onNavigateBack = {},
+            onSelectThemeMode = {},
             onExportBackupClick = {},
             onImportBackupClick = {},
             onDismissBackupNotice = {},
@@ -320,14 +467,30 @@ private fun HabitSettingsScreenLightPreview() {
 private fun HabitSettingsScreenDarkPreview() {
     TeckFirstHebitHelperTheme(darkTheme = true) {
         HabitSettingsScreen(
+            themeMode = ThemeMode.DARK,
             activeHabitCount = 4,
             totalCompletions = 63,
             isBackupInProgress = false,
             backupStatusNotice = null,
             onNavigateBack = {},
+            onSelectThemeMode = {},
             onExportBackupClick = {},
             onImportBackupClick = {},
             onDismissBackupNotice = {},
         )
+    }
+}
+
+@Preview(showBackground = true, name = "Appearance Card (Dark)")
+@Composable
+private fun AppearanceThemeCardDarkPreview() {
+    TeckFirstHebitHelperTheme(darkTheme = true) {
+        Surface(color = MaterialTheme.colorScheme.background) {
+            AppearanceThemeCard(
+                selectedMode = ThemeMode.DARK,
+                onSelectMode = {},
+                modifier = Modifier.padding(16.dp),
+            )
+        }
     }
 }

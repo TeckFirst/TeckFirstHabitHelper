@@ -37,18 +37,21 @@ sealed interface BackupImportResult {
 /**
  * Platform-independent local JSON backup and restore service backed by `kotlinx.serialization`.
  *
- * Exports every persisted [Habit] (including soft-deleted tombstones so UUID history stays intact)
- * and every [HabitCompletionLog] into a versioned JSON document, and validates incoming JSON
- * completely in memory before calling [HabitRepository.replaceAllData] atomically.
+ * Exports every persisted [Habit] (including soft-deleted tombstones so UUID history stays intact),
+ * every [HabitCompletionLog], and the user's [ThemeMode] preference into a versioned JSON document,
+ * and validates incoming JSON completely in memory before calling [HabitRepository.replaceAllData]
+ * atomically. Legacy V0.9 backups without a `themeMode` field default safely to [ThemeMode.SYSTEM].
  */
 @OptIn(ExperimentalTime::class)
 class HabitBackupService(
     private val repository: HabitRepository,
     private val clockMillisProvider: () -> Long = { Clock.System.now().toEpochMilliseconds() },
+    private val themePreferenceRepository: ThemePreferenceRepository? = null,
 ) {
 
     /**
-     * Serializes all habits (active and soft-deleted) and completion logs into formatted JSON.
+     * Serializes all habits (active and soft-deleted), completion logs, and appearance preference
+     * into formatted JSON.
      */
     suspend fun exportBackupJson(): String {
         val habits = repository.getAllHabitsIncludingDeleted()
@@ -56,6 +59,7 @@ class HabitBackupService(
         val payload = HabitBackupPayload(
             schemaVersion = CURRENT_SCHEMA_VERSION,
             exportedAt = clockMillisProvider(),
+            themeMode = (themePreferenceRepository?.themeMode?.value ?: ThemeMode.SYSTEM).storageKey,
             habits = habits.map { it.toBackupDto() },
             completionLogs = logs.map { it.toBackupDto() },
         )
@@ -186,8 +190,12 @@ class HabitBackupService(
             )
         }
 
+        // Missing `themeMode` in legacy V0.9 backups defaults safely to ThemeMode.SYSTEM.
+        val restoredThemeMode = ThemeMode.fromStorageKey(payload.themeMode)
+
         return runCatching {
             repository.replaceAllData(validatedHabits, validatedLogs)
+            themePreferenceRepository?.setThemeMode(restoredThemeMode)
             BackupImportResult.Success(
                 importedHabitCount = validatedHabits.size,
                 activeHabitCount = validatedHabits.count { !it.isDeleted },
@@ -246,6 +254,7 @@ class HabitBackupService(
 private data class HabitBackupPayload(
     val schemaVersion: Int,
     val exportedAt: Long,
+    val themeMode: String? = null,
     val habits: List<HabitBackupDto>,
     val completionLogs: List<HabitCompletionLogBackupDto>,
 )
