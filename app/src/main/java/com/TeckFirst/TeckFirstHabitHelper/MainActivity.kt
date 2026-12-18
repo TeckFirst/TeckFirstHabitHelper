@@ -1,9 +1,11 @@
 package com.TeckFirst.TeckFirstHabitHelper
 
 import android.Manifest
+import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -16,7 +18,9 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -89,6 +93,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.TeckFirst.TeckFirstHabitHelper.data.HabitDatabaseProvider
 import com.TeckFirst.TeckFirstHabitHelper.data.RoomHabitRepository
+import com.TeckFirst.TeckFirstHabitHelper.data.SharedPreferencesThemePreferenceRepository
 import com.TeckFirst.TeckFirstHabitHelper.domain.BounceBackMode
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitRecoveryEngine
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitScheduler
@@ -108,8 +113,9 @@ import kotlin.time.Duration.Companion.seconds
  * Single-activity entry point for TeckFirst Habit Helper.
  *
  * Performs manual dependency wiring for the offline [HabitDatabaseProvider] singleton,
- * [RoomHabitRepository], [AndroidHabitReminderScheduler], and [HabitViewModel] before
- * hosting the Compose UI tree inside [TeckFirstHebitHelperTheme].
+ * [RoomHabitRepository], [SharedPreferencesThemePreferenceRepository],
+ * [AndroidHabitReminderScheduler], and [HabitViewModel] before hosting the Compose UI tree
+ * inside [TeckFirstHebitHelperTheme].
  */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -118,18 +124,37 @@ class MainActivity : ComponentActivity() {
         HabitNotificationPublisher.ensureChannel(applicationContext)
         val database = HabitDatabaseProvider.getInstance(applicationContext)
         val repository = RoomHabitRepository(database)
+        val themePreferenceRepository = SharedPreferencesThemePreferenceRepository(applicationContext)
         val reminderScheduler = AndroidHabitReminderScheduler(applicationContext)
 
         setContent {
-            TeckFirstHebitHelperTheme {
+            val factory = remember(repository, reminderScheduler, themePreferenceRepository) {
+                HabitViewModel.factory(
+                    repository = repository,
+                    reminderScheduler = reminderScheduler,
+                    themePreferenceRepository = themePreferenceRepository,
+                )
+            }
+            val habitViewModel: HabitViewModel = viewModel(factory = factory)
+            val uiState by habitViewModel.uiState.collectAsStateWithLifecycle()
+            val useDarkTheme = uiState.themeMode.resolveDarkTheme(isSystemInDarkTheme())
+
+            // Keep status and navigation bar icon contrast synchronized with in-app theme overrides.
+            DisposableEffect(useDarkTheme) {
+                val barStyle = if (useDarkTheme) {
+                    SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                }
+                enableEdgeToEdge(
+                    statusBarStyle = barStyle,
+                    navigationBarStyle = barStyle,
+                )
+                onDispose {}
+            }
+
+            TeckFirstHebitHelperTheme(darkTheme = useDarkTheme) {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    val factory = remember(repository, reminderScheduler) {
-                        HabitViewModel.factory(
-                            repository = repository,
-                            reminderScheduler = reminderScheduler,
-                        )
-                    }
-                    val habitViewModel: HabitViewModel = viewModel(factory = factory)
                     HabitTrackerRoute(habitViewModel = habitViewModel)
                 }
             }
@@ -298,11 +323,13 @@ fun HabitTrackerRoute(
     when {
         uiState.isSettingsOpen -> {
             HabitSettingsScreen(
+                themeMode = uiState.themeMode,
                 activeHabitCount = uiState.habits.size,
                 totalCompletions = uiState.totalCompletions,
                 isBackupInProgress = uiState.isBackupInProgress,
                 backupStatusNotice = uiState.backupStatusNotice,
                 onNavigateBack = habitViewModel::closeSettings,
+                onSelectThemeMode = habitViewModel::setThemeMode,
                 onExportBackupClick = {
                     exportBackupLauncher.launch(habitViewModel.suggestedBackupFileName())
                 },
@@ -666,6 +693,7 @@ fun StatusBadge(
     Surface(
         color = containerColor,
         shape = MaterialTheme.shapes.small,
+        border = if (isDueNow) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = modifier,
     ) {
         Text(

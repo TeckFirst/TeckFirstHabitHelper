@@ -14,8 +14,11 @@ import com.TeckFirst.TeckFirstHabitHelper.domain.HabitReminderScheduler
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitRepository
 import com.TeckFirst.TeckFirstHabitHelper.domain.HabitScheduler
 import com.TeckFirst.TeckFirstHabitHelper.domain.InMemoryHabitRepository
+import com.TeckFirst.TeckFirstHabitHelper.domain.InMemoryThemePreferenceRepository
 import com.TeckFirst.TeckFirstHabitHelper.domain.IntervalUnit
 import com.TeckFirst.TeckFirstHabitHelper.domain.NoOpHabitReminderScheduler
+import com.TeckFirst.TeckFirstHabitHelper.domain.ThemeMode
+import com.TeckFirst.TeckFirstHabitHelper.domain.ThemePreferenceRepository
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -56,9 +59,11 @@ class HabitViewModel(
     private val timeZoneProvider: () -> TimeZone = { TimeZone.currentSystemDefault() },
     private val idGenerator: () -> String = { Uuid.random().toString() },
     private val reminderScheduler: HabitReminderScheduler = NoOpHabitReminderScheduler,
+    private val themePreferenceRepository: ThemePreferenceRepository = InMemoryThemePreferenceRepository(),
     private val backupService: HabitBackupService = HabitBackupService(
         repository = repository,
         clockMillisProvider = currentTimeMillisProvider,
+        themePreferenceRepository = themePreferenceRepository,
     ),
 ) : ViewModel() {
 
@@ -72,12 +77,19 @@ class HabitViewModel(
     private val selectedHabitIdFlow = MutableStateFlow<String?>(null)
     private var retroactiveDialogState: RetroactiveLogDialogState? = null
 
-    private val _uiState = MutableStateFlow(HabitUiState())
+    private val _uiState = MutableStateFlow(
+        HabitUiState(themeMode = themePreferenceRepository.themeMode.value),
+    )
 
     /** Observed by the Compose UI to render the habit list, Habit Detail history, dialogs, and Undo banner. */
     val uiState: StateFlow<HabitUiState> = _uiState.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            themePreferenceRepository.themeMode.collect { mode ->
+                _uiState.update { current -> current.copy(themeMode = mode) }
+            }
+        }
         viewModelScope.launch {
             repository.observeActiveHabits().collect { habits ->
                 activeHabitsById = habits.associateBy { it.id }
@@ -1255,6 +1267,12 @@ class HabitViewModel(
         }
     }
 
+    /** Persists the user's selected appearance [mode] and immediately updates [uiState]. */
+    fun setThemeMode(mode: ThemeMode) {
+        themePreferenceRepository.setThemeMode(mode)
+        _uiState.update { current -> current.copy(themeMode = mode) }
+    }
+
     companion object {
         /** Supportive feedback shown beneath any habit currently marked complete for its active cycle. */
         const val COMPLETION_MESSAGE = "Great job showing up today!"
@@ -1267,6 +1285,7 @@ class HabitViewModel(
             timeZoneProvider: () -> TimeZone = { TimeZone.currentSystemDefault() },
             idGenerator: () -> String = { Uuid.random().toString() },
             reminderScheduler: HabitReminderScheduler = NoOpHabitReminderScheduler,
+            themePreferenceRepository: ThemePreferenceRepository = InMemoryThemePreferenceRepository(),
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -1277,6 +1296,7 @@ class HabitViewModel(
                         timeZoneProvider = timeZoneProvider,
                         idGenerator = idGenerator,
                         reminderScheduler = reminderScheduler,
+                        themePreferenceRepository = themePreferenceRepository,
                     ) as T
                 }
                 throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
